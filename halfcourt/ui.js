@@ -1,6 +1,6 @@
 // 입력, 소리, 점수판, 메뉴
 {
-  const { G, B, SHOT } = Sim, $ = id => document.getElementById(id), me = G.P[0];
+  const { G, B, SHOT, FLOAT } = Sim, $ = id => document.getElementById(id), me = G.P[0];
   let inp = G.input[0], opp = '상대';
   const KEY = 'halfcourt-1v1';
   let save = { lv: 1, tg: 11, mute: false, win: 0, loss: 0 };
@@ -26,6 +26,7 @@
   const toast = s => { const t = $('toast'); t.textContent = s; t.classList.remove('on'); void t.offsetWidth; t.classList.add('on'); };
 
   const mine = i => i === 0;
+  const NAMES = { fade: '페이드어웨이', euro: '유로스텝', stepback: '스텝백', spin: '스핀무브', hook: '훅슛', reverse: '리버스 레이업', clutch: '더블 클러치', chase: '체이스다운', windmill: '윈드밀 덩크', turn: '360 덩크', layup: '레이업', floater: '플로터' };
   Sim.on((e, d) => { if (Net.role === 'host') Net.record(e, d); onEvent(e, d); });
   function onEvent(e, d) {
     const play = G.mode === 'play';
@@ -40,9 +41,10 @@
       case 'squeak': case 'cross': tone(1500, 2300, 0.07, 0.035, 'sawtooth'); break;
       case 'land': tone(95, 50, 0.08, 0.2); break;
       case 'slam': tone(190, 45, 0.35, 0.6); hiss(900, 1, 0.3, 0.4); toast(d.miss ? '덩크 실패!' : '덩크!'); break;
-      case 'block': tone(230, 90, 0.12, 0.5); hiss(1400, 1, 0.1, 0.4); toast('블락!'); View.kick(0.2); break;
+      case 'block': tone(230, 90, 0.12, 0.5); hiss(1400, 1, 0.1, 0.4); toast(d.v === 'chase' ? '체이스다운 블락!' : '블락!'); View.kick(d.v === 'chase' ? 0.45 : 0.2); break;
       case 'steal': hiss(1800, 2, 0.08, 0.4); toast('스틸!'); break;
       case 'ankle': toast(d.fall ? '앵클 브레이크!' : '제쳤다!'); break;
+      case 'move': if (NAMES[d.v]) note(mine(d.i) ? NAMES[d.v] : `${opp}의 ${NAMES[d.v]}`, 900); break;
       case 'fake': if (mine(d.i)) note('펌프 페이크. 슛은 버튼을 길게 눌렀다 떼세요'); break;
       case 'timing': if (mine(d.i)) note({ perfect: '완벽한 타이밍', good: '좋은 타이밍', early: '조금 일찍 뗐어요', late: '조금 늦게 뗐어요' }[d.grade] + (d.contest > 0.45 ? ', 수비가 붙었어요' : '')); break;
       case 'deny': if (mine(d.i)) note({ far: '골대에 더 가까이 가야 해요', tired: '체력이 부족해요' }[d.why]); break;
@@ -53,7 +55,7 @@
       case 'check': note(mine(d.i) ? '내 공격' : `${opp} 공격, 막으세요`); break;
       case 'violation': buzz(); note(mine(d.i) ? '12초 안에 슛을 못 했어요' : `${opp}가 12초를 넘겼어요`); break;
       case 'score':
-        if (d.kind !== 'dunk') toast(`${mine(d.i) ? '나' : opp} +${d.pts}`);
+        if (d.kind !== 'dunk') toast(`${mine(d.i) ? '' : opp + ' '}${NAMES[d.kind] || (d.pts === 2 ? '2점슛' : '골')} +${d.pts}`);
         [523, 659, 784].forEach((f, k) => tone(mine(d.i) ? f : f * 0.6, mine(d.i) ? f : f * 0.55, 0.16, 0.09, 'triangle', 0.12 + k * 0.08));
         if (d.win) buzz();
         break;
@@ -73,10 +75,10 @@
     }
     if (k === 'shoot') { if (off) inp.shoot = true; else inp.jump = true; }
     else if (k === 'cross') { if (off) inp.cross = true; else inp.steal = true; }
-    else if (off) inp[k] = true;
+    else if (off) { inp[k] = true; if (k === 'floater') inp.fhold = true; }
     document.querySelector(`#act [data-k=${k}]`).classList.add('down');
   }
-  function release(k) { if (k === 'shoot') { inp.shoot = false; Net.release(); } document.querySelector(`#act [data-k=${k}]`).classList.remove('down'); }
+  function release(k) { if (k === 'shoot' || k === 'floater') { inp.shoot = inp.fhold = false; Net.release(); } document.querySelector(`#act [data-k=${k}]`).classList.remove('down'); }
   addEventListener('keydown', e => {
     if (e.code === 'Escape' || e.code === 'KeyP') { if (!e.repeat) { if (G.mode === 'play') pause(); else if (G.mode === 'pause') resume(); } return; }
     if (G.mode !== 'play') return;
@@ -110,7 +112,7 @@
   }
   addEventListener('contextmenu', e => e.preventDefault());
   addEventListener('touchmove', e => { if (!e.target.closest('.sheet')) e.preventDefault(); }, { passive: false });
-  function clearInput() { down.clear(); dropStick(); inp.mx = inp.mz = 0; inp.sprint = inp.shoot = false; Net.release(); document.querySelectorAll('#act .down').forEach(b => b.classList.remove('down')); }
+  function clearInput() { down.clear(); dropStick(); inp.mx = inp.mz = 0; inp.sprint = inp.shoot = inp.fhold = false; Net.release(); document.querySelectorAll('#act .down').forEach(b => b.classList.remove('down')); }
 
   function readMove() {
     let x = 0, z = 0, run = false;
@@ -137,12 +139,23 @@
     ['크로스오버' + kb('J'), '수비가 쏠린 반대쪽으로 쓰면 중심을 무너뜨려요'],
     ['레이업' + kb('K'), '골대로 파고들며 마무리'],
     ['덩크' + kb('L'), '골대 가까이에서 체력을 써서 내리꽂기'],
-    ['플로터' + kb('I'), '블락을 넘기는 높은 포물선, 3m 안팎에서 정확해요'],
+    ['플로터' + kb('I'), '슛처럼 길게 눌렀다 초록 구간에서 떼기. 블락을 넘기는 높은 포물선이에요'],
     ['블락' + kb('Space'), '상대가 슛할 때 버튼이 노랗게 커지면 누르기. 떠 있는 리바운드도 잡아요'],
     ['스틸' + kb('J'), '상대가 크로스오버할 때 노리기. 빗나가면 느려져요'],
     ['규칙', '3점 라인 안 1점, 밖 2점. 공을 놓치거나 뺏기거나 에어볼이면 상대 공격으로 시작'],
   ];
-  document.querySelectorAll('.moves').forEach(d => { d.innerHTML = MOVES.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join(''); });
+  const MORE = [
+    ['페이드어웨이', '스틱을 골대 반대로 하고 슛. 뒤로 물러나며 던져 블락이 어려워요'],
+    ['스텝백', '스틱을 골대 반대로 하고 크로스. 순간 거리를 벌려요'],
+    ['유로스텝', '스틱을 옆으로 하고 레이업. 반대로 한 발, 그쪽으로 한 발'],
+    ['스핀무브', '크로스를 연달아 두 번. 수비를 등지고 돌아 들어가요'],
+    ['훅슛', '스틱을 옆으로 하고 플로터. 4.5m 안에서만'],
+    ['리버스 레이업', '골대 옆에서 스틱을 반대편으로 하고 레이업'],
+    ['더블 클러치', '레이업으로 떠 있을 때 레이업 한 번 더. 블락을 피해요'],
+    ['체이스다운 블락', '돌파당했을 때 뒤에서 쫓다가 버튼이 노란 추격으로 바뀌면 누르기'],
+    ['윈드밀, 360 덩크', '수비가 멀 때 전력 질주하면서 덩크'],
+  ];
+  document.querySelectorAll('.moves').forEach(d => { d.innerHTML = (d.closest('#menu') ? MOVES : [...MOVES, ...MORE]).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join(''); });
   const show = id => { for (const s of ['menu', 'how', 'pause', 'over', 'online']) $(s).hidden = s !== id; };
   const inGame = on => { $('hud').hidden = $('pad').hidden = $('pau').hidden = !on; };
   function begin() { wake(); clearInput(); $('toast').classList.remove('on'); show(null); inGame(true); opp = Net.role ? '친구' : '상대'; $('opName').textContent = opp; if (Net.role !== 'guest') Sim.reset('play', { target: save.tg, level: save.lv, friend: Net.role === 'host' }); else G.mode = 'play'; inp = G.input[0]; again = false; document.activeElement && document.activeElement.blur(); }
@@ -166,21 +179,25 @@
   addEventListener('blur', clearInput);
 
   /* ---------- 매 프레임 ---------- */
-  const mt = $('meter'), pct = t => t / SHOT.max * 100;
-  mt.children[0].style.bottom = pct(SHOT.ideal - SHOT.good * 0.7) + '%'; mt.children[0].style.height = pct(SHOT.good * 1.4) + '%';
-  mt.children[2].style.bottom = pct(SHOT.ideal) + '%';
+  const mt = $('meter'); let gauge = null;
+  function drawGauge(W) {
+    const pct = t => t / W.max * 100, [win, , line] = mt.children;
+    win.style.bottom = pct(W.ideal - W.good * 0.7) + '%'; win.style.height = pct(W.good * 1.4) + '%'; line.style.bottom = pct(W.ideal) + '%';
+  }
   const btn = Object.fromEntries([...document.querySelectorAll('#act button')].map(b => [b.dataset.k, b]));
   const set = (el, s) => { if (el.textContent !== s) el.textContent = s; };
   function hud() {
     set($('s0'), String(G.score[0])); set($('s1'), String(G.score[1]));
     set($('clock'), String(Math.ceil(G.clock))); $('clock').classList.toggle('low', G.clock < 4);
     const off = Sim.has(me) || (B.state === 'shot' && B.shooter === 0) || (G.phase !== 'live' && G.next === 0);
-    set(btn.shoot.firstElementChild, off ? '슛' : '블락'); set(btn.cross.firstElementChild, off ? '크로스' : '스틸');
-    btn.shoot.classList.toggle('now', !Sim.has(me) && Sim.threat(me, G.P[1]) && Sim.dist(me, G.P[1]) < 3);
+    set(btn.shoot.firstElementChild, off ? '슛' : Sim.canBlock(me) === 'chase' ? '추격' : '블락'); set(btn.cross.firstElementChild, off ? '크로스' : '스틸');
+    const bk = Sim.canBlock(me); btn.shoot.classList.toggle('now', !!bk);
     for (const k of ['floater', 'layup', 'dunk']) { btn[k].hidden = !off; btn[k].classList.toggle('off', !Sim.canFinish(me, k)); }
-    const mtT = Net.role === 'guest' ? Net.meter() : me.act === 'shot' && !me.d.done ? me.t : -1, m = mtT >= 0 && !$('hud').hidden;
+    const mtT = Net.role === 'guest' ? Net.meter() : (me.act === 'shot' || me.act === 'floater') && !me.d.done ? me.t : -1, m = mtT >= 0 && !$('hud').hidden;
     mt.hidden = !m;
-    if (m) { const [x, y] = View.project(me.x, me.y + 1.5, me.z); mt.style.transform = `translate(${x + 44}px,${y - 52}px)`; mt.children[1].style.transform = `scaleY(${Math.min(1, mtT / SHOT.max)})`; }
+    const W = (Net.role === 'guest' ? Net.held() : me.act) === 'floater' ? FLOAT : SHOT;
+    if (m && W !== gauge) { gauge = W; drawGauge(W); }
+    if (m) { const [x, y] = View.project(me.x, me.y + 1.5, me.z); mt.style.transform = `translate(${x + 44}px,${y - 52}px)`; mt.children[1].style.transform = `scaleY(${Math.min(1, mtT / W.max)})`; }
   }
   /* ---------- 친구와 대결 ---------- */
   const SITE = 'https://j-heetae.github.io/twobound/halfcourt/'; // 친구가 로그인 없이 들어올 수 있는 공개 주소

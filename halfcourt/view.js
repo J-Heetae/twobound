@@ -206,18 +206,21 @@ const View = (() => {
   function pose(p, r, dt) {
     const has = Sim.has(p), act = p.act, s = Math.sin(p.yaw), c = Math.cos(p.yaw), air = Sim.airborne(p);
     const lx = -(p.vx * c) + p.vz * s, lz = p.vx * s + p.vz * c, sp = Math.hypot(lx, lz); // 선수 기준 속도 (오른쪽, 앞)
-    r.g.position.set(p.x, p.y, p.z); r.g.rotation.y = p.yaw;
+    r.g.position.set(p.x, p.y, p.z); r.g.rotation.y = p.yaw + Sim.turn(p);
     const defend = !has && B.state === 'held' && Sim.hoopDist(p) < 9;
     r.sp = ease(r.sp, sp, 12, dt);
     r.phase += dt * (3.4 + r.sp * 1.75) * (r.sp > 0.25 ? 1 : 0);
     let crouch = has ? 0.13 : defend ? 0.17 : 0.05, fx = 0, fz = 0.1 + Math.min(0.24, Math.max(0, lz) * 0.045);
     if (defend) fz = 0.2;
     if (act === 'shot') { crouch = p.t < Sim.SHOT.gather ? 0.24 : 0; fz = 0; }
+    if (act === 'shot' && p.d.v === 'fade') fz = p.t < 0.12 ? 0.05 : -0.26;
+    if (act === 'stepback') { crouch = 0.22; fz = -0.1; }
+    if (act === 'spin') { crouch = 0.2; fz = 0.16; }
     if (act === 'fake') { crouch = 0.1; fz = 0; }
     if (act === 'cross') { crouch = 0.27; fz = 0.24; fx = -(p.d.dx * c) + p.d.dz * s; fx *= 0.22; }
     if (act === 'steal') { crouch = 0.24; fz = 0.42; }
-    if (act === 'block') { crouch = air ? 0 : 0.2; fz = 0.02; }
-    if (['layup', 'dunk', 'floater'].includes(act)) { crouch = air ? 0.02 : 0.14; fz = act === 'dunk' ? 0.06 : 0.1; }
+    if (act === 'block') { crouch = air ? 0 : 0.2; fz = p.d.v === 'chase' && air ? 0.22 : 0.02; }
+    if (['layup', 'dunk', 'floater'].includes(act)) { crouch = air ? 0.02 : 0.14; fz = act === 'dunk' ? 0.06 : 0.1; if (p.d.v === 'hook') fx = p.hand * -0.16; if (p.d.v === 'euro' && !air) { crouch = 0.24; fx = p.d.sd * (p.t / p.d.dur < 0.34 ? -0.24 : 0.24); } }
     if (act === 'stumble') { crouch = p.d.fall ? 0.62 * Math.min(1, p.t * 4) * (p.t > p.d.len - 0.3 ? (p.d.len - p.t) / 0.3 : 1) : 0.24; fz = p.d.fall ? -0.25 : -0.12; fx = p.d.side * 0.25; }
     const cheer = G.phase !== 'live' && G.cheer === p.i && !act && !air;
     r.crouch = ease(r.crouch, crouch, 14, dt); r.lean.x = ease(r.lean.x, fx + lx * 0.012, 12, dt); r.lean.z = ease(r.lean.z, fz, 12, dt);
@@ -244,6 +247,8 @@ const View = (() => {
         if (!act) { if (main) { x = bl[0]; y = Math.max(0.74, bl[1] + 0.13); z = bl[2]; q = 40; } else { x = a.s * 0.42; y = 1.05; z = 0.36; } }
         else if (act === 'cross') { const near = Math.sign(bl[0] || 1) === a.s; x = near ? bl[0] : a.s * 0.36; y = near ? Math.max(0.55, bl[1] + 0.12) : 0.72; z = 0.44; q = 40; }
         else if (act === 'shot' || act === 'fake') { x = bl[0] + (a.s > 0 ? 0.03 : -0.13); y = bl[1] - (a.s > 0 ? 0.09 : 0.02); z = bl[2] - (a.s > 0 ? 0.08 : 0); q = 40; pole.set(-a.s * 0.35, -0.5, 0.8); }
+        else if (act === 'spin') { x = bl[0] + a.s * 0.12; y = bl[1]; z = bl[2]; q = 40; pole.set(-a.s * 0.8, -0.3, 0); }
+        else if (act === 'stepback') { if (main) { x = bl[0]; y = Math.max(0.6, bl[1] + 0.12); z = bl[2]; q = 40; } else { x = a.s * 0.4; y = 1.05; z = 0.35; } }
         else if (main || (act === 'dunk' && y < 1.4) || (act === 'layup' && !air)) { x = bl[0] + (main ? 0.02 : a.s * 0.13); y = bl[1] - 0.1; z = bl[2]; q = 40; pole.set(-a.s * 0.4, -0.5, 0.6); }
         else { x = a.s * 0.45; y = 1.25; z = 0.3; }
       } else if (act === 'shot' || act === 'floater' || act === 'layup') {
@@ -264,10 +269,11 @@ const View = (() => {
       const ph = r.phase + (l.s > 0 ? 0 : Math.PI), k = Math.min(1, r.sp / 1.2), st = Math.min(0.42, 0.1 + r.sp * 0.065) * k, dir = r.sp > 0.25 ? 1 / (sp || 1) : 0;
       let x = l.s * (defend ? 0.27 : 0.15 + r.crouch * 0.4), y = Math.max(0, Math.cos(ph)) * (0.1 + r.sp * 0.03) * k, z = 0;
       x += Math.sin(ph) * st * lx * dir * (defend ? 0.7 : 1); z += Math.sin(ph) * st * lz * dir;
-      if (act === 'shot' || act === 'fake') { x = l.s * 0.17; y = air ? -0.06 : 0; z = l.s > 0 ? 0.06 : -0.04; }
+      if (act === 'shot' || act === 'fake') { x = l.s * 0.17; y = air ? -0.06 : 0; z = l.s > 0 ? 0.06 : -0.04; if (p.d.v === 'fade' && air) { z = l.s > 0 ? 0.42 : 0.12; y = l.s > 0 ? 0.2 : 0; } }
+      else if (act === 'stepback') { x = l.s * 0.24; z = l.s === p.hand ? -0.28 : 0.3; y = l.s === p.hand ? 0 : 0.07; }
       else if (act === 'cross') { x = l.s * 0.36; z = l.s * p.d.to * 0.2; y = l.s === p.d.to ? 0.08 : 0; }
       else if (act === 'stumble') { x = l.s * 0.3; z = p.d.fall ? 0.5 : l.s * 0.25; y = p.d.fall && r.crouch > 0.4 ? 0.12 : 0; }
-      else if (air) { const lead = l.s !== p.hand; if (act === 'layup' || act === 'dunk') { x = l.s * 0.16; y = lead ? 0.44 : 0.05; z = lead ? 0.24 : -0.3; } else { x = l.s * 0.16; y = 0.04; z = -0.12; } }
+      else if (air) { const lead = l.s !== p.hand; if (act === 'layup' || act === 'dunk') { x = l.s * 0.16; y = lead ? 0.44 : 0.05; z = lead ? 0.24 : -0.3; } else if (p.d.v === 'chase') { x = l.s * 0.16; y = l.s > 0 ? 0.3 : 0.12; z = l.s > 0 ? -0.1 : -0.5; } else { x = l.s * 0.16; y = 0.04; z = -0.12; } }
       l.v.lerp(tgt.set(-x, y, z), Math.min(1, 26 * dt));
       a1.set(hipP.x - l.s * 0.095, hipP.y - 0.04, hipP.z); b1.copy(l.v); b1.y += 0.1;
       pole.set(-l.s * 0.22, 0.1, 1); bend(a1, b1, LEG * 0.96, pole, kn);

@@ -5,6 +5,7 @@ const Sim = (() => {
   const BOUND = { x: 7.9, z0: -2.3, z1: 12.2 };
   const REACH = 2.25, CLOCK = 12;
   const SHOT = { gather: 0.16, ideal: 0.52, max: 0.8, perfect: 0.035, good: 0.09 };
+  const FLOAT = { gather: 0.12, ideal: 0.36, max: 0.58, perfect: 0.04, good: 0.09 };
   const LEVELS = [
     { name: '쉬움', speed: 0.88, lag: 4.5, block: 0.32, delay: 0.3, bite: 0.7, steal: 0.12, crossSteal: 0.08, timing: 0.1, settle: 0.6 },
     { name: '보통', speed: 0.96, lag: 7, block: 0.55, delay: 0.21, bite: 0.5, steal: 0.28, crossSteal: 0.2, timing: 0.065, settle: 0.35 },
@@ -20,7 +21,7 @@ const Sim = (() => {
   const beyondArc = p => Math.abs(p.x) > CORNER || hoopDist(p) > ARC;
 
   let emit = () => {};
-  const newInput = () => ({ mx: 0, mz: 0, sprint: false, shoot: false, jump: false, cross: false, layup: false, dunk: false, floater: false, steal: false });
+  const newInput = () => ({ mx: 0, mz: 0, sprint: false, shoot: false, jump: false, cross: false, layup: false, dunk: false, floater: false, fhold: false, steal: false });
   const newStats = () => ({ fgm: 0, fga: 0, two: 0, dunk: 0, reb: 0, stl: 0, blk: 0, ankle: 0 });
   const newPlayer = i => ({ i, x: 0, y: 0, z: 6, vx: 0, vy: 0, vz: 0, yaw: Math.PI, act: null, t: 0, d: {}, hand: 1, stam: 100, cool: 0, dribble: 0, ai: { seen: null, tm: 0, side: 1, plan: 'drive', reactTo: null }, stats: newStats() });
 
@@ -80,12 +81,13 @@ const Sim = (() => {
 
   function released(p) {
     const held = G.input[p.i], t = held.remote && !held.shoot ? clamp(held.held, SHOT.gather, SHOT.max) : Math.min(p.t, SHOT.max);
-    const e = t - SHOT.ideal, d = p.d.dist, c = contest(p);
+    const e = t - SHOT.ideal, d = p.d.dist, fade = p.d.v === 'fade', c = contest(p) * (fade ? 0.6 : 1);
     const perfect = Math.abs(e) < SHOT.perfect;
     let err = 0.052 + 0.0085 * d + c * 0.13 + Math.max(0, d - 7.6) * 0.045 + Math.max(0, Math.abs(e) - SHOT.perfect) * 0.75;
     if (perfect) err = 0.02 + c * 0.1 + Math.max(0, d - 8) * 0.03;
+    if (fade && !perfect) err += 0.025;
     placeHeld(p);
-    launch(p, 0.72 + 0.082 * d, err, clamp(e, -0.3, 0.3) * 0.5, 'jumper', p.d.pts);
+    launch(p, 0.72 + 0.082 * d, err, clamp(e, -0.3, 0.3) * 0.5, p.d.v || 'jumper', p.d.pts);
     emit('timing', { i: p.i, grade: perfect ? 'perfect' : Math.abs(e) < SHOT.good ? 'good' : e < 0 ? 'early' : 'late', contest: c });
     p.d.done = true;
   }
@@ -99,9 +101,16 @@ const Sim = (() => {
 
   function tryAct(p, inp) {
     const o = other(p);
+    if (G.phase === 'live' && has(p)) {
+      if (p.act === 'cross' && inp.cross && p.t > 0.08) return spin(p, inp);
+      if (p.act === 'layup' && inp.layup && !p.d.done && !p.d.clutch && p.y > 0.1) { // 더블 클러치: 공중에서 공을 내렸다 다시 올린다
+        const u = p.t / p.d.dur; p.d.dur = p.d.dur * 1.12 + 0.2; p.t = u * p.d.dur; p.d.clutch = p.t; p.d.v = 'clutch';
+        return emit('move', { i: p.i, v: 'clutch' });
+      }
+    }
     if (p.act || airborne(p) || G.phase !== 'live') return;
     if (!has(p)) {
-      if (inp.jump) { p.vy = G.human[p.i] ? 4.3 : 3.95; start(p, 'block', lunge(p, o)); p.stam = Math.max(0, p.stam - 10); emit('jump', { i: p.i }); }
+      if (inp.jump) { p.vy = G.human[p.i] ? 4.3 : 3.95; start(p, 'block', lunge(p, o)); if (p.d.v === 'chase') emit('move', { i: p.i, v: 'chase' }); p.stam = Math.max(0, p.stam - 10); emit('jump', { i: p.i }); }
       else if (inp.steal && p.cool <= 0) { start(p, 'steal'); emit('reach', { i: p.i }); }
       return;
     }
@@ -109,16 +118,36 @@ const Sim = (() => {
     const wants = inp.shoot ? 'shot' : inp.dunk ? 'dunk' : inp.layup ? 'layup' : inp.floater ? 'floater' : null;
     if (!wants) return;
     const pts = beyondArc(p) ? 2 : 1, d = hoopDist(p);
-    if (wants === 'shot') return start(p, 'shot', { dist: d, pts });
+    // 스틱 방향으로 기술이 갈린다. away: 골대 반대쪽, lat: 골대를 볼 때 옆쪽
+    const hx = -p.x / (d || 1), hz = -p.z / (d || 1), away = -(inp.mx * hx + inp.mz * hz), lat = -inp.mx * hz + inp.mz * hx;
+    if (wants === 'shot') {
+      const fade = away > 0.5;
+      start(p, 'shot', fade ? { dist: d, pts, v: 'fade', bx: -hx, bz: -hz } : { dist: d, pts });
+      if (fade) emit('move', { i: p.i, v: 'fade' });
+      return;
+    }
     if (!canFinish(p, wants)) return emit('deny', { i: p.i, why: wants === 'dunk' && d < 4.6 && p.stam < 20 ? 'tired' : 'far' });
+    if (wants === 'floater' && Math.abs(lat) > 0.55 && Math.abs(lat) > Math.abs(away) && d < 4.5) {
+      p.hand = p.hand || 1; emit('move', { i: p.i, v: 'hook' });
+      return start(p, 'floater', { dist: d, pts, v: 'hook', vx: p.vx * 0.55, vz: p.vz * 0.55 });
+    }
     if (wants === 'floater') return start(p, 'floater', { dist: d, pts, vx: p.vx * 0.75, vz: p.vz * 0.75 });
     let ax = p.x / (d || 1), az = p.z / (d || 1);
     if (az < 0.3) { az = 0.3; ax = (Math.sign(p.x) || 1) * 0.954; }
     const r = wants === 'dunk' ? 0.5 : 0.8;
-    const ex = ax * r, ez = az * r, run = hyp(p.x - ex, p.z - ez);
+    let ex = ax * r, ez = az * r, v, sd = 0, extra = 0;
+    if (wants === 'layup') {
+      if (p.z < 2 && Math.abs(p.x) > 1 && inp.mx * -Math.sign(p.x) > 0.5) { v = 'reverse'; ex = -Math.sign(p.x) * 0.78; ez = 0.3; }
+      else if (Math.abs(lat) > 0.5 && Math.abs(lat) > away && d > 1.8) {
+        v = 'euro'; sd = Math.sign(lat); extra = 0.16;
+        const ex2 = ax * 0.55 - hz * sd * 0.6, ez2 = Math.max(0.2, az * 0.55 + hx * sd * 0.6); ex = ex2; ez = ez2;
+      }
+    } else if (inp.sprint && d > 2.6 && dist(p, o) > 1.3) v = rnd() < 0.5 ? 'windmill' : 'turn';
+    const run = hyp(p.x - ex, p.z - ez);
     if (wants === 'dunk') p.stam -= 20;
-    start(p, wants, { sx: p.x, sz: p.z, ex, ez, pts, dist: d, dur: clamp(run / 6.4, wants === 'dunk' ? 0.5 : 0.42, 0.82) });
-    p.hand = p.x > 0.4 ? 1 : p.x < -0.4 ? -1 : p.hand;
+    start(p, wants, { sx: p.x, sz: p.z, ex, ez, pts, dist: d, v, sd, dur: clamp(run / (wants === 'dunk' ? 5.7 : 6.2), wants === 'dunk' ? (v ? 0.64 : 0.55) : 0.44, 0.85) + extra });
+    if (v) emit('move', { i: p.i, v });
+    p.hand = ex > 0.4 ? 1 : ex < -0.4 ? -1 : p.hand;
     if (dist(p, o) < 1) emit('squeak', {});
   }
 
@@ -126,6 +155,13 @@ const Sim = (() => {
     const rx = -Math.cos(p.yaw), rz = Math.sin(p.yaw); // 선수 기준 오른쪽
     const lat = inp.mx * rx + inp.mz * rz;
     const side = Math.abs(lat) > 0.3 ? Math.sign(lat) : -p.hand;
+    const d0 = hoopDist(p) || 1, away = (inp.mx * p.x + inp.mz * p.z) / d0;
+    if (away > 0.55 && away > Math.abs(lat)) { // 스텝백
+      p.stam = Math.max(0, p.stam - 10);
+      start(p, 'stepback', { dx: p.x / d0, dz: p.z / d0, pow: p.stam > 5 ? 6.6 : 4.6 });
+      emit('cross', { i: p.i }); emit('move', { i: p.i, v: 'stepback' });
+      return shake(p, p.x / d0, p.z / d0, 1, 0.35);
+    }
     const fwd = clamp(inp.mx * Math.sin(p.yaw) + inp.mz * Math.cos(p.yaw), -0.6, 0.8);
     let dx = rx * side + Math.sin(p.yaw) * fwd, dz = rz * side + Math.cos(p.yaw) * fwd;
     const n = hyp(dx, dz) || 1; dx /= n; dz /= n;
@@ -133,13 +169,27 @@ const Sim = (() => {
     p.stam = Math.max(0, p.stam - 12);
     start(p, 'cross', { dx, dz, pow, from: p.hand, to: side });
     emit('cross', { i: p.i });
-    // 수비가 반대 방향으로 쏠려 있으면 중심을 잃는다
+    shake(p, rx, rz, side, 0.5);
+  }
+
+  function spin(p, inp) {
+    const d = hoopDist(p) || 1, hx = -p.x / d, hz = -p.z / d, side = p.d.to, rx = -Math.cos(p.yaw), rz = Math.sin(p.yaw);
+    let dx = hx * 0.85 - rx * side * 0.55, dz = hz * 0.85 - rz * side * 0.55;
+    const n = hyp(dx, dz) || 1, pow = p.stam > 14 ? 5.8 : 4;
+    p.stam = Math.max(0, p.stam - 14);
+    start(p, 'spin', { dx: dx / n, dz: dz / n, pow, sd: side, to: -side });
+    emit('cross', { i: p.i }); emit('move', { i: p.i, v: 'spin' });
+    shake(p, rx, rz, -side, 0.6);
+  }
+
+  // 수비가 가려는 쪽과 반대로 쏠려 있으면 중심을 잃는다
+  function shake(p, rx, rz, side, base) {
     const o = other(p), gap = dist(p, o);
     if (gap < 2.5 && !o.act && !airborne(o)) {
       const lean = (o.vx * rx + o.vz * rz) * side;
       let len = 0;
       if (lean < -1.5 && rnd() < 0.7) len = 0.75;
-      else if (!G.human[o.i] && lean < 1 && rnd() < LEVELS[G.level].settle * 0.5) len = 0.4;
+      else if (!G.human[o.i] && lean < 1 && rnd() < LEVELS[G.level].settle * base) len = 0.4;
       if (len) {
         const fall = lean < -2.4 && rnd() < 0.35;
         start(o, 'stumble', { len: fall ? 1.3 : len, fall, side: -side });
@@ -168,6 +218,8 @@ const Sim = (() => {
     let ch = 0.1 + (reach < 1 ? 0.16 : 0) + (hyp(o.vx, o.vz) > 4.6 ? 0.08 : 0);
     if (o.act === 'cross') ch = 0.48;
     if (o.act === 'fake') ch = 0.3;
+    if (o.act === 'spin') ch = 0.06;
+    if (o.act === 'stepback') ch = 0.12;
     if (rnd() > ch) return false;
     Object.assign(B, { state: 'held', owner: p.i, rim: false, shooter: -1 });
     p.dribble = 0;
@@ -181,37 +233,50 @@ const Sim = (() => {
   // 사람이 슛 동작 중인 상대에게 블락을 뜨면 상대 쪽으로 몸을 날린다
   const SHOTS = ['shot', 'layup', 'dunk', 'floater'];
   const threat = (p, o) => B.state === 'held' ? has(o) && SHOTS.includes(o.act) : B.state === 'shot' && B.shooter === o.i && B.age < 0.25;
+  // 돌파하는 상대보다 골대에서 멀리 있으면 뒤에서 쫓는 중
+  const chasing = (p, o) => (o.act === 'layup' || o.act === 'dunk') && (has(o) ? !o.d.done : B.state === 'shot' && B.shooter === o.i && !B.rim && B.age < 0.22) && hoopDist(p) > hoopDist(o) + 0.25 && dist(p, o) < 4.6;
+  const canBlock = p => { const o = other(p); return has(p) ? '' : chasing(p, o) ? 'chase' : threat(p, o) && dist(p, o) < 3 ? 'block' : ''; };
   function lunge(p, o) {
     const d = dist(p, o);
-    if (!G.human[p.i] || !threat(p, o) || d > 3) return { from: d };
+    const back = chasing(p, o);
+    if (!threat(p, o) || (!back && (!G.human[p.i] || d > 3))) return { from: d };
     // 레이업과 덩크는 도착할 자리로 뛴다
-    const drive = (o.act === 'layup' || o.act === 'dunk') && !o.d.done, tx = drive ? o.d.ex : o.x, tz = drive ? o.d.ez : o.z;
+    const drive = (o.act === 'layup' || o.act === 'dunk') && !o.d.done, fooled = o.d.sd && !o.d.cut, tx = fooled ? 0 : drive ? o.d.ex : o.x, tz = fooled ? 0.8 : drive ? o.d.ez : o.z;
+    if (back) { // 체이스다운: 뒤에서 전속력으로 날아가 마무리 순간에 맞춰 닿는다
+      const side = p.x > o.x ? 0.35 : -0.35, cx = o.d.ex * 0.8 + side, cz = o.d.ez * 0.8; // 공 옆으로 비켜 닿는다
+      const m = hyp(cx - p.x, cz - p.z) || 1, lt = Math.max(0.16, o.d.done ? 0 : o.d.dur - o.t - 0.07), sp = Math.min(15, m / lt);
+      p.vy = 4.8;
+      return { from: d, v: 'chase', lt: lt + 0.05, lx: (cx - p.x) / m * sp, lz: (cz - p.z) / m * sp };
+    }
     const n = hyp(tx - p.x, tz - p.z) || 1, sp = clamp((n - 0.55) / 0.3, 0, 5.5);
     return { from: d, lx: (tx - p.x) / n * sp, lz: (tz - p.z) / n * sp };
   }
 
   // 사람의 블락은 판정이 넉넉하고, AI는 손이 공에 가까워야 한다
   const BLOCK = { human: { side: 0.85, up: 0.75, late: 0.6, dunk: 0.2, low: 0.03 }, ai: { side: 0.48, up: 0.42, late: 0.45, dunk: 0.5, low: 0.12 } };
+  const EVADE = { fade: 0.5, hook: 0.55, euro: 0.6, reverse: 0.6, clutch: 0.45 }; // 기술별로 블락이 성공할 비율
   function blockCheck(p) {
-    const K = G.human[p.i] ? BLOCK.human : BLOCK.ai;
+    const chase = p.d.v === 'chase', K = G.human[p.i] || chase ? BLOCK.human : BLOCK.ai;
     if (p.d.hit || p.y < K.low) return;
     const o = other(p);
     const inHand = has(o) && ['shot', 'layup', 'dunk', 'floater'].includes(o.act) && B.y > 1.9;
-    const flying = B.state === 'shot' && B.shooter === o.i && !B.rim && B.age < K.late && (B.vy > 0 || B.age < 0.2);
+    const flying = B.state === 'shot' && B.shooter === o.i && !B.rim && B.age < K.late && (B.vy > 0 || B.age < 0.2 || (chase && B.age < 0.42));
     if (!inHand && !flying) return;
     const hx = p.x + Math.sin(p.yaw) * 0.3, hz = p.z + Math.cos(p.yaw) * 0.3, hy = p.y + REACH;
     if (hyp(B.x - hx, B.z - hz) > K.side || Math.abs(B.y - hy) > K.up) return;
     p.d.hit = true;
     if (o.act === 'dunk' && inHand && rnd() < K.dunk) return;
     // 멀리서 뛸수록 놓칠 수 있다
-    if (G.human[p.i] && rnd() > clamp(1.12 - (p.d.from - 1) * 0.26, 0.4, 1)) return;
+    const near = chase ? (G.human[p.i] ? 0.92 : 0.6) - Math.max(0, p.d.from - 2) * 0.09 : G.human[p.i] ? clamp(1.12 - (p.d.from - 1) * 0.26, 0.4, 1) : 1;
+    if (rnd() > near * (EVADE[o.d.v] || 1)) return;
+    if (chase) G.slow = Math.max(G.slow, 0.35);
     if (inHand) o.stats.fga++;
     const a = Math.atan2(B.x, B.z) + (rnd() - 0.5) * 1.6;
     loose(Math.sin(a) * 4.2, 1.8, Math.cos(a) * 4.2, 0.3);
     B.lastTouch = p.i;
     if (o.act) { o.d.done = true; o.d.blocked = true; }
     p.stats.blk++;
-    emit('block', { i: p.i });
+    emit('block', { i: p.i, v: chase ? 'chase' : '' });
   }
 
   function updatePlayer(p, inp, dt) {
@@ -232,9 +297,10 @@ const Sim = (() => {
     switch (p.act) {
       case 'shot': {
         free = false; p.vx *= 1 - 7 * dt; p.vz *= 1 - 7 * dt;
-        if (p.d.done) { if (!airborne(p) && p.t > SHOT.ideal + 0.25) p.act = null; break; }
+        if (p.d.done) { if (p.d.v === 'fade' && airborne(p)) { p.vx = p.d.bx * 2.3; p.vz = p.d.bz * 2.3; } if (!airborne(p) && p.t > SHOT.ideal + 0.25) p.act = null; break; }
         if (p.t < SHOT.gather) { if (!inp.shoot && !(inp.remote && inp.held >= SHOT.gather)) { start(p, 'fake'); emit('fake', { i: p.i }); } break; }
         if (!p.d.up) { p.d.up = true; p.vy = 3.35; p.y = 0.021; }
+        if (p.d.v === 'fade') { p.vx = p.d.bx * 2.7; p.vz = p.d.bz * 2.7; }
         if (!inp.shoot || p.t >= SHOT.max + (inp.remote ? 0.22 : 0)) released(p);
         break;
       }
@@ -245,9 +311,13 @@ const Sim = (() => {
       case 'floater':
         free = false; p.vx = p.d.vx; p.vz = p.d.vz;
         if (p.t > 0.12 && !p.d.up) { p.d.up = true; p.vy = 3.1; p.y = 0.021; }
-        if (p.t > 0.34 && !p.d.done) {
+        if (!p.d.done && ((!inp.fhold && p.t > FLOAT.gather + 0.02) || p.t >= FLOAT.max + (inp.remote ? 0.22 : 0))) {
+          const t = inp.remote && !inp.fhold ? clamp(inp.held, FLOAT.gather, FLOAT.max) : Math.min(p.t, FLOAT.max), e = t - FLOAT.ideal;
+          const c = contest(p), d = hoopDist(p), perfect = Math.abs(e) < FLOAT.perfect;
           p.d.done = true; placeHeld(p);
-          launch(p, 0.98 + 0.06 * p.d.dist, 0.062 + 0.02 * Math.abs(p.d.dist - 3) + contest(p) * 0.055, 0, 'floater', p.d.pts);
+          const err = 0.02 + Math.max(0, d - 4) * 0.02 + c * (p.d.v === 'hook' ? 0.03 : 0.05) + (perfect ? 0 : 0.03 + 0.016 * Math.abs(d - 3) + (Math.abs(e) - FLOAT.perfect) * 0.55);
+          launch(p, 0.98 + 0.06 * d, err, perfect ? 0 : e * 0.45, p.d.v || 'floater', p.d.pts);
+          emit('timing', { i: p.i, grade: perfect ? 'perfect' : Math.abs(e) < FLOAT.good ? 'good' : e < 0 ? 'early' : 'late', contest: c });
         }
         if (p.d.done && !airborne(p) && p.t > 0.4) p.act = null;
         break;
@@ -259,12 +329,18 @@ const Sim = (() => {
           else { p.vx *= 1 - 3 * dt; p.vz *= 1 - 3 * dt; if (!airborne(p)) p.act = null; }
           break;
         }
-        const k = clamp(u, 0, 1), nx = p.d.sx + (p.d.ex - p.d.sx) * k, nz = p.d.sz + (p.d.ez - p.d.sz) * k;
+        const k = clamp(u, 0, 1);
+        let nx = p.d.sx + (p.d.ex - p.d.sx) * k, nz = p.d.sz + (p.d.ez - p.d.sz) * k;
+        if (p.d.v === 'euro' || p.d.sd) { // 한 발은 반대로, 다음 발은 가려는 쪽으로
+          const lx = p.d.ex - p.d.sx, lz = p.d.ez - p.d.sz, n = hyp(lx, lz) || 1, w = p.d.sd * (k < 0.34 ? -0.5 * Math.sin(k / 0.34 * 3.1416) : 0.6 * Math.sin((k - 0.34) / 0.66 * 3.1416));
+          nx -= lz / n * w; nz += lx / n * w;
+          if (k > 0.3 && !p.d.cut) { p.d.cut = true; emit('squeak', {}); shake(p, -lz / n, lx / n, p.d.sd, 0.7); }
+        }
         p.vx = (nx - p.x) / dt; p.vz = (nz - p.z) / dt;
         if (u > t0) { p.y = Math.max(0.021, J * Math.sin(1.5708 * clamp((u - t0) / (1 - t0), 0, 1))); p.vy = 0; }
         if (u >= 1) {
           p.d.done = true; placeHeld(p);
-          const c = contest(p);
+          const c = contest(p) * (p.d.v === 'reverse' || p.d.v === 'clutch' ? 0.55 : 1);
           p.vx = -p.x * 0.6; p.vz = -p.z * 0.6;
           if (dunk) {
             const miss = rnd() < (o.act === 'block' ? c * 0.45 : c * 0.1);
@@ -275,7 +351,7 @@ const Sim = (() => {
             if (!miss) G.slow = Math.max(G.slow, 0.3);
             emit('slam', { i: p.i, miss });
           } else {
-            launch(p, 0.5, 0.05 + c * 0.24 + Math.max(0, p.d.dist - 3.6) * 0.03, 0, 'layup', p.d.pts);
+            launch(p, 0.5, 0.05 + c * 0.24 + Math.max(0, p.d.dist - 3.6) * 0.03, 0, p.d.v || 'layup', p.d.pts);
           }
         }
         break;
@@ -288,6 +364,21 @@ const Sim = (() => {
         if (u >= 1) { p.act = null; p.cool = 0.16; p.dribble = 0; }
         break;
       }
+      case 'stepback': {
+        free = false;
+        const u = p.t / 0.3, w = p.d.pow * (1 - 0.6 * u);
+        p.vx = p.d.dx * w; p.vz = p.d.dz * w;
+        if (u >= 1) { p.act = null; p.cool = 0.1; p.dribble = 0; p.vx *= 0.3; p.vz *= 0.3; }
+        break;
+      }
+      case 'spin': {
+        free = false;
+        const u = p.t / 0.46;
+        p.vx = p.d.dx * p.d.pow; p.vz = p.d.dz * p.d.pow;
+        if (u > 0.5) p.hand = p.d.to;
+        if (u >= 1) { p.act = null; p.cool = 0.25; p.dribble = 0; }
+        break;
+      }
       case 'steal':
         sp *= 0.6;
         if (p.t > 0.1 && !p.d.tried) { p.d.tried = true; p.d.ok = stealCheck(p); }
@@ -296,7 +387,7 @@ const Sim = (() => {
         break;
       case 'block':
         free = false; p.vx *= 1 - 1.5 * dt; p.vz *= 1 - 1.5 * dt;
-        if (p.d.lx !== undefined && p.t < 0.3) { p.vx = p.d.lx; p.vz = p.d.lz; }
+        if (p.d.lx !== undefined && p.t < (p.d.lt || 0.3)) { p.vx = p.d.lx; p.vz = p.d.lz; }
         p.vx += wx * 5 * dt; p.vz += wz * 5 * dt;
         blockCheck(p);
         if (!airborne(p) && p.t > 0.2) { p.d.land = (p.d.land || 0) + dt; p.vx *= 0.9; p.vz *= 0.9; if (p.d.land > 0.13) p.act = null; }
@@ -343,9 +434,17 @@ const Sim = (() => {
     switch (p.act) {
       case 'shot': return [0.12 * s + 0.3 * h * (1 - s), 0.95 + 1.17 * s, 0.34 - 0.06 * s];
       case 'fake': { const f = Math.sin(clamp(p.t / 0.26, 0, 1) * 3.1416); return [0.2 * h, 1 + 0.75 * f, 0.38]; }
-      case 'floater': return [0.24 * h, 0.95 + 1.3 * s, 0.32 + 0.08 * s];
-      case 'layup': { const u = clamp(p.t / p.d.dur, 0, 1), k = clamp((u - 0.4) / 0.5, 0, 1); return [0.28 * h, 1 + 1.28 * k * k * (3 - 2 * k), 0.36 + 0.12 * k]; }
-      case 'dunk': { const u = clamp(p.t / p.d.dur, 0, 1), k = clamp((u - 0.35) / 0.45, 0, 1), e = clamp((u - 0.86) / 0.14, 0, 1); return [0.26 * h, 1 + 1.28 * k, 0.34 - 0.42 * Math.sin(k * 3.1416) * 0.7 + 0.2 * e]; }
+      case 'floater': if (p.d.v === 'hook') return [(0.26 + 0.2 * s) * h, 0.95 + 1.42 * s, 0.24 - 0.16 * s]; return [0.24 * h, 0.95 + 1.3 * s, 0.32 + 0.08 * s];
+      case 'layup': {
+        const u = clamp(p.t / p.d.dur, 0, 1), k = clamp((u - 0.4) / 0.5, 0, 1);
+        const dip = p.d.clutch ? 0.8 * Math.sin(clamp((p.t - p.d.clutch) / (p.d.dur * 0.95 - p.d.clutch), 0, 1) * 3.1416) : 0;
+        const swing = p.d.v === 'euro' ? 0.34 * p.d.sd * (u < 0.34 ? -1 : 1) * Math.sin(clamp(u < 0.34 ? u / 0.34 : (u - 0.34) / 0.3, 0, 1) * 3.1416) : 0;
+        return [0.28 * h * (swing ? 0.3 : 1) + swing, 1 + 1.28 * k * k * (3 - 2 * k) - dip, 0.36 + 0.12 * k];
+      }
+      case 'stepback': { const u = clamp(p.t / 0.3, 0, 1); return [0.36 * h, 0.13 + 0.62 * Math.abs(1 - 2 * u), 0.3]; }
+      case 'spin': return [0.2 * h, 0.92, 0.3];
+      case 'dunk': { if (p.d.v === 'windmill') { const w = clamp((p.t / p.d.dur - 0.28) / 0.66, 0, 1) * 9.4248; return [0.3 * h, 1.62 - 0.66 * Math.cos(w), 0.3 - 0.5 * Math.sin(w)]; }
+        const u = clamp(p.t / p.d.dur, 0, 1), k = clamp((u - 0.35) / 0.45, 0, 1), e = clamp((u - 0.86) / 0.14, 0, 1); return [0.26 * h, 1 + 1.28 * k, 0.34 - 0.42 * Math.sin(k * 3.1416) * 0.7 + 0.2 * e]; }
       case 'cross': {
         const u = clamp(p.t / 0.32, 0, 1), a = p.d.from * 0.44, b = p.d.to * 0.44;
         const x = p.d.from === p.d.to ? a * (1 - 1.1 * Math.sin(u * 3.1416)) : a + (b - a) * u;
@@ -355,8 +454,15 @@ const Sim = (() => {
     const f = p.dribble % 1, q = 2 * f - 1; // f=0 손, f=.5 바닥
     return [0.42 * h, BALL_R + 0.72 * Math.pow(Math.abs(q), 0.75), 0.32];
   }
+  // 스핀과 360 덩크에서 몸이 도는 각도
+  function turn(p) {
+    const e = (u, a, b) => { const k = clamp((u - a) / (b - a), 0, 1); return k * k * (3 - 2 * k) * 6.2832; };
+    if (p.act === 'spin') return e(p.t / 0.46, 0, 1) * (p.d.sd > 0 ? -1 : 1);
+    if (p.act === 'dunk' && p.d.v === 'turn') return e(p.t / p.d.dur, 0.3, 0.92);
+    return 0;
+  }
   function toWorld(p, l) {
-    const s = Math.sin(p.yaw), c = Math.cos(p.yaw);
+    const a = p.yaw + turn(p), s = Math.sin(a), c = Math.cos(a);
     return [p.x - c * l[0] + s * l[2], p.y + l[1], p.z + s * l[0] + c * l[2]];
   }
   function placeHeld(p) {
@@ -444,9 +550,9 @@ const Sim = (() => {
 
   function separate() {
     const [a, b] = G.P, dx = b.x - a.x, dz = b.z - a.z, d = hyp(dx, dz) || 0.01, R = 0.72;
-    if (d >= R || Math.abs(a.y - b.y) > 0.9) return;
+    if (d >= R || Math.abs(a.y - b.y) > 0.9 || a.d.v === 'chase' || b.d.v === 'chase') return;
     const push = R - d, nx = dx / d, nz = dz / d;
-    const w = p => (['layup', 'dunk'].includes(p.act) ? 0 : p.act === 'stumble' ? 1 : has(p) ? 0.65 : 0.4);
+    const w = p => (['layup', 'dunk', 'spin'].includes(p.act) ? 0 : p.act === 'stumble' ? 1 : has(p) ? 0.65 : 0.4);
     const wa = w(a), wb = w(b), sum = wa + wb || 1;
     a.x -= nx * push * wa / sum; a.z -= nz * push * wa / sum;
     b.x += nx * push * wb / sum; b.z += nz * push * wb / sum;
@@ -489,27 +595,34 @@ const Sim = (() => {
 
     // 공격
     if (p.act === 'shot') { inp.shoot = p.t < A.rel; return; }
+    if (p.act === 'floater') { inp.fhold = p.t < A.frel; return; }
+    if (p.act === 'cross' && A.spin && p.t > 0.12) { inp.cross = true; A.spin = false; return; }
+    if (p.act === 'layup' && o.act === 'block' && gap < 1.4 && !p.d.clutch && rnd() < (G.level + 1) * 1.2 * dt) { inp.layup = true; return; }
     if (p.act) return;
     const ux = -p.x / (d || 1), uz = -p.z / (d || 1);
     const front = ((o.x - p.x) * ux + (o.z - p.z) * uz) / (gap || 1);
     const open = gap > 2 || o.act === 'stumble' || (front < 0.1 && gap > 0.8);
-    const shoot = fake => { inp.shoot = true; A.rel = fake ? 0.08 : SHOT.ideal + gauss() * L.timing; };
+    const sideStick = k => { inp.mx = -uz * A.side * k; inp.mz = ux * A.side * k; }, back = () => { inp.mx = -ux; inp.mz = -uz; };
+    const shoot = fake => { if (!fake && !open && d > 2) back(); inp.shoot = true; A.rel = fake ? 0.08 : SHOT.ideal + gauss() * L.timing; };
+    A.frel = FLOAT.ideal + gauss() * L.timing * 0.75; inp.fhold = true;
     A.tm -= dt;
     if (G.clock < 2.2) {
       if (d < 3.2) inp.layup = true; else if (d < 4.8) inp.floater = true; else shoot(false);
       return;
     }
-    if (open && d < 3.9 && A.plan !== 'hold') { if (canFinish(p, 'dunk') && rnd() < 0.5) inp.dunk = true; else inp.layup = true; return; }
+    if (open && d < 3.9 && A.plan !== 'hold') { if (canFinish(p, 'dunk') && rnd() < 0.5) { inp.dunk = true; inp.sprint = true; } else inp.layup = true; return; }
     if (A.tm <= 0) {
       const r = rnd();
       A.tm = 0.35 + rnd() * 0.5;
       if (open && d < 7.7 && d > 4 && r < 0.62) return shoot(false);
-      if (d > 1.8 && d < 4.6 && r < 0.4) { inp.floater = true; return; }
+      if (d > 1.8 && d < 4.6 && r < 0.36) { if (r < 0.1) sideStick(1); inp.floater = true; return; }
+      if (d > 2 && d < 4.8 && r < 0.56) { sideStick(1); inp.layup = true; return; }
       if (d < 3 && r < 0.75) { inp.layup = true; return; }
-      if (d < 7.4 && r < 0.12) return shoot(rnd() < 0.55);
+      if (d < 7.2 && gap < 1.8 && r > 0.93 && p.stam > 25) { back(); inp.cross = true; A.tm = 0.32; return; }
+      if (d < 7.4 && r < 0.14) return shoot(rnd() < 0.45);
       if (gap < 2.3 && r < 0.66 && p.stam > 20) {
         A.side = -A.side; inp.cross = true;
-        inp.mx = -uz * A.side; inp.mz = ux * A.side; A.plan = 'drive'; A.tm = 0.5;
+        inp.mx = -uz * A.side; inp.mz = ux * A.side; A.plan = 'drive'; A.tm = 0.5; A.spin = rnd() < 0.3;
         return;
       }
       A.plan = d > 8.5 || r < 0.85 ? 'drive' : 'hold';
@@ -536,7 +649,7 @@ const Sim = (() => {
         if (act === 'cross' && gap < 1.7 && rnd() < L.crossSteal) inp.steal = true;
       }
     }
-    if (A.jumpIn > 0) { A.jumpIn -= dt; if (A.jumpIn <= 0 && gap < 2.3) inp.jump = true; }
+    if (A.jumpIn > 0) { A.jumpIn -= dt; if (A.jumpIn <= 0 && (gap < 2.3 || (chasing(p, o) && gap < 3.6))) inp.jump = true; }
   }
 
   function step(dt) {
@@ -568,5 +681,5 @@ const Sim = (() => {
     for (const p of G.P) if (G.human[p.i]) { const n = G.input[p.i]; n.jump = n.cross = n.layup = n.dunk = n.floater = n.steal = false; }
   }
 
-  return { G, B, step, threat, dist, placeHeld, reset, check, has, other, canFinish, airborne, hoopDist, beyondArc, heldLocal, SHOT, LEVELS, RIM_Y, RIM_R, BALL_R, BOUND, clamp, on: f => { emit = f; } };
+  return { G, B, step, canBlock, FLOAT, turn, threat, dist, placeHeld, reset, check, has, other, canFinish, airborne, hoopDist, beyondArc, heldLocal, SHOT, LEVELS, RIM_Y, RIM_R, BALL_R, BOUND, clamp, on: f => { emit = f; } };
 })();

@@ -1,7 +1,7 @@
 // 친구와 온라인 대결. 공개 MQTT 중계로 서로를 찾고, 되면 WebRTC로 두 기기를 직접 잇는다(안 되면 중계로 계속).
 // 방장의 기기가 경기를 계산하고, 손님은 입력을 보내고 받은 장면을 그린다.
 const Net = (() => {
-  const { G, B, SHOT, clamp } = Sim;
+  const { G, B, SHOT, FLOAT, clamp } = Sim;
   const onLocal = ['localhost', '127.0.0.1'].includes(location.hostname), q = new URLSearchParams(location.search);
   const BROKERS = onLocal && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
   const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -155,26 +155,26 @@ const Net = (() => {
   const due = () => { const t = performance.now(), gap = N.direct ? 30 : 66; if (t - sendAt < gap) return false; sendAt = t; return true; };
 
   /* ---------- 손님 → 방장: 입력 ---------- */
-  const KEYS = ['jump', 'cross', 'layup', 'dunk', 'floater', 'steal'];
-  const R = { shoot: 0, hold: false, held: 0, t: 0, saw: false, c: [0, 0, 0, 0, 0, 0] }; // 손님 쪽 버튼 상태
+  const KEYS = ['jump', 'cross', 'layup', 'dunk', 'steal'];
+  const R = { kind: 'shot', shoot: 0, hold: false, held: 0, t: 0, saw: false, c: [0, 0, 0, 0, 0] }; // 손님 쪽 버튼 상태
   let remote = null; // 방장이 마지막으로 처리한 손님의 누름 횟수
   function press(k) {
-    if (k !== 'shoot') { R.c[KEYS.indexOf(k)]++; return; }
-    const m = G.P[0]; R.shoot++; R.hold = true; R.held = 0; R.saw = false; R.t = G.phase === 'live' && Sim.has(m) && !m.act ? 1e-4 : 0;
+    if (k !== 'shoot' && k !== 'floater') { R.c[KEYS.indexOf(k)]++; return; }
+    const m = G.P[0]; R.kind = k === 'shoot' ? 'shot' : 'floater'; R.shoot++; R.hold = true; R.held = 0; R.saw = false; R.t = G.phase === 'live' && Sim.has(m) && !m.act ? 1e-4 : 0;
   }
   function release() { if (R.hold) { R.hold = false; R.held = R.t; } }
   // 손님 화면의 슛 게이지는 전송 지연과 상관없이 자기 손 기준으로 흐른다
   function holdClock(dt) {
     if (!R.hold) return;
-    const m = G.P[0], shooting = m.act === 'shot' && !m.d.done;
+    const m = G.P[0], shooting = m.act === R.kind && !m.d.done, max = R.kind === 'shot' ? SHOT.max : FLOAT.max;
     if (shooting) R.saw = true;
     if (R.t > 0) R.t += dt; else if (shooting) R.t = Math.max(1e-4, m.t);
     if (R.t > 1 && !R.saw) R.t = 0;
-    if (R.saw && R.t >= SHOT.max) { R.t = SHOT.max; release(); }
+    if (R.saw && R.t >= max) { R.t = max; release(); }
   }
   const meter = () => (R.hold && R.t > 0 && (R.saw || R.t < 0.6) ? R.t : -1);
   function sendInput(inp, again) {
-    if (due()) send({ boot, m: [r3(inp.mx), r3(inp.mz), inp.sprint ? 1 : 0], s: [R.shoot, R.hold ? 1 : 0, r3(R.held)], c: R.c, ag: again });
+    if (due()) send({ boot, m: [r3(inp.mx), r3(inp.mz), inp.sprint ? 1 : 0], s: [R.shoot, R.hold ? 1 : 0, r3(R.held), R.kind === 'shot' ? 0 : 1], c: R.c, ag: again });
   }
   const num = (v, a, b) => (Number.isFinite(v) ? clamp(v, a, b) : 0);
   function fromGuest(d) {
@@ -182,17 +182,17 @@ const Net = (() => {
     const i = G.input[1]; i.remote = true;
     i.mx = num(d.m[0], -1, 1); i.mz = num(d.m[1], -1, 1); i.sprint = !!d.m[2];
     if (!remote) remote = { s: d.s[0], c: d.c.slice() };
-    if (d.s[0] !== remote.s) { remote.s = d.s[0]; i.shoot = true; i.fresh = true; }
-    if (!d.s[1]) { i.held = num(d.s[2], 0, SHOT.max); if (i.fresh) i.letGo = true; else i.shoot = false; }
+    if (d.s[0] !== remote.s) { remote.s = d.s[0]; if (d.s[3]) i.floater = i.fhold = true; else i.shoot = true; i.fresh = true; }
+    if (!d.s[1]) { i.held = num(d.s[2], 0, SHOT.max); if (i.fresh) i.letGo = true; else i.shoot = i.fhold = false; }
     KEYS.forEach((k, j) => { if (d.c[j] !== remote.c[j]) { remote.c[j] = d.c[j]; i[k] = true; } });
     N.again = d.ag;
   }
   // 한 메시지에 누름과 뗌이 같이 오면 누름을 먼저 한 스텝 적용한다
-  function afterStep() { const i = G.input[1]; if (i.fresh) { i.fresh = false; if (i.letGo) { i.letGo = false; i.shoot = false; } } }
+  function afterStep() { const i = G.input[1]; if (i.fresh) { i.fresh = false; if (i.letGo) { i.letGo = false; i.shoot = i.fhold = false; } } }
 
   /* ---------- 방장 → 손님: 장면 ---------- */
   let log = [], evId = 0, evSeen = -1;
-  const D = ['done', 'hang', 'dur', 'dx', 'dz', 'from', 'to', 'len', 'fall', 'side', 'dist', 'land'];
+  const D = ['done', 'hang', 'dur', 'dx', 'dz', 'from', 'to', 'len', 'fall', 'side', 'dist', 'land', 'v', 'sd', 'clutch'];
   const PK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'yaw', 't', 'hand', 'stam', 'dribble'], BK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'owner', 'shooter', 'pts', 'age'];
   const GK = ['phase', 'next', 'cheer', 'clock', 'target', 'slow', 'time', 'wait'];
   const val = v => (typeof v === 'number' ? r3(v) : v);
@@ -207,7 +207,7 @@ const Net = (() => {
   }
   const flip = i => (i === 0 ? 1 : i === 1 ? 0 : i);
   const smooth = o => (o.net = o.net || { x: o.x, y: o.y, z: o.z, ex: 0, ey: 0, ez: 0 });
-  const ACTS = ['shot', 'fake', 'layup', 'dunk', 'floater', 'cross', 'steal', 'block', 'stumble'];
+  const ACTS = ['shot', 'fake', 'layup', 'dunk', 'floater', 'cross', 'steal', 'block', 'stumble', 'stepback', 'spin'];
   // 손님 화면에서는 항상 내가 0번이 되도록 뒤집어 넣는다
   function fromHost(m) {
     if (!Array.isArray(m.p) || m.p.length !== 2 || !Array.isArray(m.b) || !Array.isArray(m.g)) return;
@@ -264,5 +264,5 @@ const Net = (() => {
       B.x = s.x + s.ex; B.y = Math.max(0.12, s.y + s.ey); B.z = s.z + s.ez;
     }
   }
-  return Object.assign(N, { open, leave, stale, watch, unwatch, connect, silent, press, release, holdClock, meter, sendInput, sendState, record, afterStep, coast });
+  return Object.assign(N, { open, leave, stale, watch, unwatch, connect, silent, press, release, holdClock, meter, held: () => R.kind, sendInput, sendState, record, afterStep, coast });
 })();
