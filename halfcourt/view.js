@@ -292,6 +292,21 @@ const View = (() => {
     cam.aspect = w / h; portrait = w < h; cam.fov = portrait ? 62 : 46; cam.updateProjectionMatrix();
   }
   addEventListener('resize', resize); resize();
+  // 공과 두 선수가 화면 안(점수판과 버튼을 뺀 자리)에 들어올 때까지 뒤로 물러난다
+  let zoom = 1; const base = V(), pt = V(), eye = V();
+  function fits(k) {
+    eye.copy(base).sub(look).multiplyScalar(k).add(look); cam.position.copy(eye); cam.lookAt(look); cam.updateMatrixWorld(); cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    const see = (x, y, z, mx, top, bot) => { pt.set(x, y, z).applyMatrix4(cam.matrixWorldInverse); if (pt.z > -1) return false; pt.applyMatrix4(cam.projectionMatrix); return Math.abs(pt.x) < mx && pt.y < top && pt.y > -bot; };
+    const [a, b] = G.P, low = portrait ? 0.62 : 0.86;
+    // 가로 화면 아래 양쪽 구석은 스틱과 버튼 자리라 공이 거기 있으면 더 물러난다
+    return see(B.x, B.y, B.z, 0.88, 0.76, low) && (portrait || Math.abs(pt.x) < 0.52 || pt.y > -0.3) && see(a.x, 0.9, a.z, 0.86, 0.9, low) && see(b.x, 0.9, b.z, 0.94, 0.95, 0.9);
+  }
+  function fit(dt) {
+    base.copy(cam.position); let k = 1;
+    while (k < 2.6 && !fits(k)) k += 0.06;
+    zoom = ease(zoom, k, k > zoom ? 9 : 1.8, dt);
+    cam.position.copy(base).sub(look).multiplyScalar(zoom).add(look);
+  }
   function camera(dt) {
     const me = G.P[0], demo = G.mode === 'demo', held = B.state === 'held', o = held ? G.P[B.owner] : null;
     let fx = held ? o.x : B.x * 0.5 + me.x * 0.5, fz = held ? Math.max(o.z, G.P[1 - o.i].z - 0.5) : B.z * 0.4 + me.z * 0.6;
@@ -303,6 +318,7 @@ const View = (() => {
     } else {
       cam.position.set(focus.x * 0.82, portrait ? 4.5 : 3.5, focus.z + (portrait ? 6.6 : 6.1));
       look.set(focus.x * 0.6, portrait ? 1.0 : 1.35, focus.z - 3.2);
+      fit(dt);
     }
     if (shake > 0) { shake -= dt; const s = shake * 0.22; cam.position.x += (Math.random() - 0.5) * s; cam.position.y += (Math.random() - 0.5) * s; }
     cam.lookAt(look);
@@ -313,7 +329,7 @@ const View = (() => {
     if (moving) G.P.forEach((p, i) => pose(p, rigs[i], sdt));
     ball.position.set(B.x, B.y, B.z);
     if (moving) { const dx = B.x - last.x, dz = B.z - last.z; ball.rotation.x += dz * 5 + (B.state === 'shot' ? -9 * sdt : 0); ball.rotation.z -= dx * 5; last.copy(ball.position); }
-    dot.position.set(B.x, 0.012, B.z); dot.visible = B.y > 1.3 && B.state !== 'held';
+    dot.position.set(B.x, 0.012, B.z); dot.visible = B.state === 'loose' || (B.y > 1.3 && B.state !== 'held'); dot.scale.setScalar(B.state === 'loose' ? 1.6 * zoom : 1);
     const me = G.P[0]; ring.visible = G.mode !== 'demo'; ring.position.set(me.x, 0.014, me.z);
     ringGeo.setDrawRange(0, Math.round(me.stam / 100 * 48) * 6); ring.material.color.copy(me.stam < 20 ? RED : WHITE);
     rimHit = Math.max(0, rimHit - dt * 1.6); rimG.rotation.x = Math.sin(rimHit * 38) * rimHit * 0.13 + (G.P.some(p => p.act === 'dunk' && p.d.hang > 0) ? 0.1 : 0);
@@ -326,5 +342,5 @@ const View = (() => {
     if (slowFrames > 50 && ratio > 0.8) { ratio = Math.max(0.75, ratio * 0.78); slowFrames = 0; resize(); }
   }
   const project = (x, y, z) => { tmp.set(x, y, z).project(cam); return [(tmp.x + 1) / 2 * innerWidth, (1 - tmp.y) / 2 * innerHeight]; };
-  return { render, project, resize, kick: s => { shake = Math.max(shake, s); }, rim: v => { rimHit = Math.max(rimHit, v); }, net: () => { swish = 1; }, rigs, gl, cam };
+  return { render, project, zoom: () => zoom, resize, kick: s => { shake = Math.max(shake, s); }, rim: v => { rimHit = Math.max(rimHit, v); }, net: () => { swish = 1; }, rigs, gl, cam };
 })();
