@@ -157,7 +157,7 @@
   ];
   document.querySelectorAll('.moves').forEach(d => { d.innerHTML = (d.closest('#menu') ? MOVES : [...MOVES, ...MORE]).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join(''); });
   const show = id => { for (const s of ['menu', 'how', 'pause', 'over', 'online']) $(s).hidden = s !== id; };
-  const inGame = on => { $('hud').hidden = $('pad').hidden = $('pau').hidden = !on; };
+  const inGame = on => { $('hud').hidden = $('pad').hidden = $('pau').hidden = !on; $('net').hidden = !on || !Net.role; $('mark').hidden = true; };
   function begin() { wake(); clearInput(); $('toast').classList.remove('on'); show(null); inGame(true); opp = Net.role ? '친구' : '상대'; $('opName').textContent = opp; if (Net.role !== 'guest') Sim.reset('play', { target: save.tg, level: save.lv, friend: Net.role === 'host' }); else G.mode = 'play'; inp = G.input[0]; again = false; document.activeElement && document.activeElement.blur(); }
   function menu() { if (Net.role === 'host') mark(''); Net.leave(); Net.unwatch(); waiting(false); show('menu'); inGame(false); $('note').classList.remove('on'); $('meter').hidden = true; Sim.reset('demo'); inp = G.input[0]; }
   function pause() { if (!Net.role) G.mode = 'pause'; clearInput(); inGame(false); $('meter').hidden = true; $('pause').querySelector('h2').textContent = Net.role ? '경기는 계속되고 있어요' : '일시정지'; show('pause'); }
@@ -194,6 +194,8 @@
     const bk = Sim.canBlock(me); btn.shoot.classList.toggle('now', !!bk);
     for (const k of ['floater', 'layup', 'dunk']) { btn[k].hidden = !off; btn[k].classList.toggle('off', !Sim.canFinish(me, k)); }
     const mtT = Net.role === 'guest' ? Net.meter() : (me.act === 'shot' || me.act === 'floater') && !me.d.done ? me.t : -1, m = mtT >= 0 && !$('hud').hidden;
+    const lost = B.state === 'loose' || B.state === 'shot'; $('mark').hidden = !lost;
+    if (lost) { const [bx, by] = View.project(B.x, B.y, B.z); $('mark').style.transform = `translate(${Sim.clamp(bx, 24, innerWidth - 24)}px,${Sim.clamp(by, 24, innerHeight - 24)}px)`; $('mark').classList.toggle('free', B.state === 'loose'); }
     mt.hidden = !m;
     const W = (Net.role === 'guest' ? Net.held() : me.act) === 'floater' ? FLOAT : SHOT;
     if (m && W !== gauge) { gauge = W; drawGauge(W); }
@@ -206,7 +208,11 @@
   const say = s => { $('lobbyMsg').textContent = s; };
   const link = () => location.href.split('#')[0] + '#' + Net.code;
   function online(dt) {
-    waiting(Net.stale() > 1500);
+    // 잠깐 늦는 건 넘기고, 3초 넘게 소식이 없을 때만 경기를 멈춘다
+    const st = Net.stale(); waiting(st > 3000);
+    if (Net.role === 'host' && st > 500) { const o = G.input[1]; o.mx = o.mz = 0; }
+    const way = Net.direct ? '직접 연결' : '중계 연결', tag = `${way} ${Net.rtt ? Net.rtt + 'ms' : ''}`; if ($('net').textContent !== tag) $('net').textContent = tag;
+    $('net').classList.toggle('bad', st > 500 || Net.rtt > 350);
     // 화면이 켜져 있는 동안만 센다. 메신저에 다녀온 시간은 넣지 않는다
     quiet = Net.silent() > 1500 ? quiet + dt : 0;
     if (quiet > 45) return gone();

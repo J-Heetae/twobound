@@ -297,13 +297,13 @@ const View = (() => {
   function fits(k) {
     eye.copy(base).sub(look).multiplyScalar(k).add(look); cam.position.copy(eye); cam.lookAt(look); cam.updateMatrixWorld(); cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
     const see = (x, y, z, mx, top, bot) => { pt.set(x, y, z).applyMatrix4(cam.matrixWorldInverse); if (pt.z > -1) return false; pt.applyMatrix4(cam.projectionMatrix); return Math.abs(pt.x) < mx && pt.y < top && pt.y > -bot; };
-    const [a, b] = G.P, low = portrait ? 0.62 : 0.86;
+    const [a, b] = G.P, side = portrait ? 0.88 : 0.82;
     // 가로 화면 아래 양쪽 구석은 스틱과 버튼 자리라 공이 거기 있으면 더 물러난다
-    return see(B.x, B.y, B.z, 0.88, 0.76, low) && (portrait || Math.abs(pt.x) < 0.52 || pt.y > -0.3) && see(a.x, 0.9, a.z, 0.86, 0.9, low) && see(b.x, 0.9, b.z, 0.94, 0.95, 0.9);
+    return see(B.x, B.y, B.z, side, 0.7, portrait ? 0.38 : 0.84) && (portrait || (pt.x < 0.3 && pt.x > -0.6) || pt.y > 0.1 || (pt.x < 0 && pt.y > -0.2)) && see(a.x, 0.9, a.z, side, 0.9, portrait ? 0.48 : 0.86) && see(b.x, 0.9, b.z, 0.94, 0.95, portrait ? 0.6 : 0.9);
   }
   function fit(dt) {
     base.copy(cam.position); let k = 1;
-    while (k < 2.6 && !fits(k)) k += 0.06;
+    while (k < 3.2 && !fits(k)) k += 0.06;
     zoom = ease(zoom, k, k > zoom ? 9 : 1.8, dt);
     cam.position.copy(base).sub(look).multiplyScalar(zoom).add(look);
   }

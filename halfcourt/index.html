@@ -30,6 +30,11 @@ button:focus-visible{outline:3px solid var(--sun);outline-offset:3px}
 #tools svg{width:22px;height:22px}
 #note{position:fixed;top:calc(68px + var(--t));left:50%;transform:translateX(-50%);background:#fff;color:var(--deep);font-weight:700;font-size:15px;padding:5px 14px;border-radius:8px;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .15s}
 #note.on{opacity:1}
+#net{position:fixed;top:calc(60px + var(--t));right:calc(12px + var(--r));font-size:13px;font-weight:700;line-height:1.3;padding:3px 9px;border-radius:6px;background:var(--deep);color:#fff;pointer-events:none}
+#net.bad{background:var(--sun);color:var(--deep)}
+#mark{position:fixed;left:0;top:0;z-index:5;width:0;height:0;pointer-events:none}
+#mark::before{content:"";position:absolute;width:14px;height:14px;margin:-7px;border-radius:50%;background:#ff8a2b;border:2px solid var(--deep)}
+#mark.free::after{content:"";position:absolute;width:46px;height:46px;margin:-23px;border-radius:50%;border:4px solid var(--sun);box-shadow:0 0 0 2px var(--deep),inset 0 0 0 2px var(--deep)}
 #toast{position:fixed;top:60%;left:0;right:0;text-align:center;font-size:clamp(42px,9vw,76px);line-height:1;color:#fff;pointer-events:none;opacity:0;-webkit-text-stroke:.16em var(--cobalt);paint-order:stroke fill}
 #toast.on{animation:pop 1.15s both}
 @keyframes pop{0%{opacity:0;transform:scale(1.7) rotate(-4deg)}14%{opacity:1;transform:scale(1) rotate(-4deg)}78%{opacity:1;transform:scale(1) rotate(-4deg)}100%{opacity:0;transform:scale(.96) rotate(-4deg)}}
@@ -90,7 +95,7 @@ td:first-child,th:first-child{text-align:left;font-weight:500}
 #final{font-size:64px;line-height:1;margin-bottom:12px}
 @media(min-width:760px){#menu .in{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}}
 @media(max-width:759px){#menu dl{display:none}}
-@media(max-width:520px){#hud{justify-content:flex-start;left:calc(12px + var(--l))}#board>div{padding:4px 11px}#menu h1{top:calc(64px + var(--t))}}
+@media(max-width:520px){#note{top:calc(92px + var(--t))}#hud{justify-content:flex-start;left:calc(12px + var(--l))}#board>div{padding:4px 11px}#menu h1{top:calc(64px + var(--t))}}
 @media(max-height:480px){#menu h1{font-size:56px;top:8px}.panel{padding-top:12px}.go{padding:8px}fieldset{margin-bottom:6px}#toast{font-size:52px}#hud{top:6px}#note{top:56px}
  #menu .in{grid-template-columns:minmax(0,1fr)}#menu .in>div{display:grid;grid-template-columns:1fr 1fr;gap:4px 20px;align-items:center}#menu dl{display:none}#howBtn{display:block}}
 @media(prefers-reduced-motion:reduce){#toast.on{animation-timing-function:steps(1,end)}}
@@ -105,6 +110,8 @@ td:first-child,th:first-child{text-align:left;font-weight:500}
 </div></div>
 <div id="note" role="status"></div>
 <div id="toast" aria-live="polite"></div>
+<div id="net" hidden></div>
+<div id="mark" hidden></div>
 <div id="meter" hidden><b></b><i></i><u></u></div>
 <div id="pad" hidden>
   <div id="stick"><div id="base"><div id="knob"></div></div></div>
@@ -150,9 +157,9 @@ td:first-child,th:first-child{text-align:left;font-weight:500}
   <button class="go" id="again">다시 하기</button><button class="sub" id="toMenu">설정 바꾸기</button></div></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="sim.js?v=1798382702"></script>
-<script src="view.js?v=1798382702"></script>
-<script src="net.js?v=1798382702"></script>
-<script src="ui.js?v=1798382702"></script>
+<script src="sim.js?v=1798383474"></script>
+<script src="view.js?v=1798383474"></script>
+<script src="net.js?v=1798383474"></script>
+<script src="ui.js?v=1798383474"></script>
 </body>
 </html>

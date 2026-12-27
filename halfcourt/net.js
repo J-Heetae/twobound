@@ -4,13 +4,14 @@ const Net = (() => {
   const { G, B, SHOT, FLOAT, clamp } = Sim;
   const onLocal = ['localhost', '127.0.0.1'].includes(location.hostname), q = new URLSearchParams(location.search);
   const BROKERS = onLocal && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
-  const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+  const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478', 'stun:stun1.l.google.com:3478'] }];
   const available = onLocal || location.hostname.endsWith('github.io');
   const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), v => LETTERS[v % 32]).join('');
   const r3 = v => Math.round(v * 1000) / 1000;
 
   const N = { role: null, code: '', available, linked: false, direct: false, broker: false, peer: null, heard: 0, fresh: 0 }; // heard: 마지막 신호, fresh: 마지막 경기 데이터
+  let dcAt = 0, peerHears = false, tries = 0, held = []; // dcAt: 직접 연결로 마지막에 들은 때
   let me = '', clients = [], seen = new Set(), n = 0, pc = null, dc = null, cb = {}, timers = [], txSeq = 0, rxSeq = 0, sendAt = 0, boot = '', fullAt = 0, watching = null;
   const LOBBY = 'halfcourt-v1/lobby';
 
@@ -18,7 +19,7 @@ const Net = (() => {
   function script(src) { return new Promise((ok, no) => { if (window.mqtt) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); }); }
   async function open(role, code, handlers) {
     leave();
-    fullAt = 0; boot = rand(6); // 새로 들어올 때마다 바뀌어, 상대가 순번을 처음부터 다시 센다
+    fullAt = 0; early = []; echo = null; N.rtt = 0; tries = 0; boot = rand(6); // 새로 들어올 때마다 바뀌어, 상대가 순번을 처음부터 다시 센다
     try { me = sessionStorage.getItem('halfcourt-id') || ''; if (!me) sessionStorage.setItem('halfcourt-id', me = rand(10)); } catch (e) { me = rand(10); }
     Object.assign(N, { role, code: code || rand(6), linked: false, direct: false, broker: false, peer: null, heard: 0 });
     cb = handlers; txSeq = 0; rxSeq = 0; log = []; evId = 0; evSeen = -1; remote = null; R.shoot = 0;
@@ -26,7 +27,7 @@ const Net = (() => {
     await script('vendor/mqtt.min.js');
     if (N.code !== my || N.role !== role) return;
     connect();
-    timers.push(setInterval(hello, 1200), setInterval(() => { if (N.linked) send({ boot, ping: 1 }); }, 1000));
+    timers.push(setInterval(hello, 1200), setInterval(() => { if (!N.linked) return; const now = performance.now(); send({ boot, ping: 1, pt: Math.round(now), pe: echo ? Math.round(echo[0] + now - echo[1]) : 0 }); echo = null; }, 1000));
   }
   function connect() {
     const old = clients, topic = `halfcourt-v1/${N.code}`;
@@ -70,9 +71,11 @@ const Net = (() => {
   const status = () => { N.broker = clients.some(c => c.ready); cb.status && cb.status(); };
   function publish(m) {
     const s = JSON.stringify({ ...m, from: me, mid: me + Date.now().toString(36) + n++ });
-    for (const c of clients) if (c.ready) c.publish(`halfcourt-v1/${N.code}`, s);
+    // 밀린 소켓에 계속 쌓으면 갈수록 늦어지므로, 경기 데이터는 밀린 곳을 건너뛴다
+    for (const c of clients) if (c.ready && !(m.k === 'd' && backlog(c) > 6000)) c.publish(`halfcourt-v1/${N.code}`, s);
   }
-  const hello = () => { if (N.role === 'host' && !N.linked) announce(true); if (N.role === 'guest' && !N.direct && (!N.linked || !dc)) publish({ k: 'hi' }); };
+  const backlog = c => { const s = c.stream || {}; return (s.writableLength || 0) + ((s.socket && s.socket.bufferedAmount) || 0); };
+  const hello = () => { if (document.hidden) return; if (N.role === 'host' && !N.linked) announce(true); if (N.role === 'guest' && !N.direct && (!N.linked || !dc)) publish({ k: 'hi' }); };
   function relay(s) {
     let m; try { m = JSON.parse(s); } catch (e) { return; }
     if (!m || typeof m.from !== 'string' || typeof m.mid !== 'string' || m.from === me || seen.has(m.mid)) return;
@@ -83,7 +86,8 @@ const Net = (() => {
         if (N.peer && N.peer !== m.from && silent() < 3500) return publish({ k: 'full', to: m.from });
         const first = N.peer !== m.from; N.peer = m.from; N.heard = performance.now();
         publish({ k: 'ok', to: m.from });
-        if (first || !pc || pc.at < performance.now() - 9000) offer();
+        if (first) tries = 0;
+        if (first || !pc || pc.at < performance.now() - (tries < 4 ? 8000 : 45000)) offer();
         if (!N.linked) { announce(false); N.linked = true; cb.linked(); }
         return;
       }
@@ -96,6 +100,7 @@ const Net = (() => {
       if (m.from !== N.peer) return;
     }
     if (m.k === 'sdp') return signal(m.d);
+    if (m.k === 'ice') return addIce(m.d);
     if (m.k === 'd') return data(m.d);
     if (m.k === 'bye') { const was = cb.gone; leave(true); was && was(); }
   }
@@ -104,40 +109,61 @@ const Net = (() => {
     if (!window.RTCPeerConnection) return null;
     pc = new RTCPeerConnection({ iceServers: ICE }); pc.at = performance.now();
     const mine = pc;
-    pc.onconnectionstatechange = () => { if (mine === pc && ['failed', 'closed', 'disconnected'].includes(mine.connectionState)) { N.direct = false; dc = null; status(); } };
+    pc.onconnectionstatechange = () => { if (mine !== pc) return;
+      // 'disconnected' 는 잠깐일 수 있다. 채널은 두고 중계로 함께 보내다가 돌아오면 그대로 쓴다
+      if (['failed', 'closed'].includes(mine.connectionState)) { dc = null; mine.at = 0; }
+      N.direct = !!dc && dc.readyState === 'open' && mine.connectionState === 'connected'; status();
+    };
+    // 주소 후보는 찾는 대로 바로 보낸다
+    pc.onicecandidate = e => { if (mine === pc && e.candidate) publish({ k: 'ice', d: { g: mine.gen, c: e.candidate.toJSON() } }); };
+    held = [];
     return pc;
   }
-  // 후보를 다 모은 뒤 한 번에 보낸다
-  const gathered = p => new Promise(ok => { if (p.iceGatheringState === 'complete') return ok(); const t = setTimeout(ok, 1800); p.onicegatheringstatechange = () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); ok(); } }; });
+  let early = []; // 제안보다 먼저 도착한 후보
+  function addIce(d) {
+    if (!d || !d.c) return;
+    if (!pc || pc.gen !== d.g) { early.push(d); if (early.length > 40) early.shift(); return; }
+    if (!pc.remoteDescription) held.push(d.c); else pc.addIceCandidate(d.c).catch(() => {});
+  }
+  function flushIce(p) { for (const c of held) p.addIceCandidate(c).catch(() => {}); held = []; for (const d of early) if (d.g === p.gen) p.addIceCandidate(d.c).catch(() => {}); early = early.filter(d => d.g !== p.gen); }
   // 끝난 연결에서 늦게 도착한 메시지는 버린다
   function wire(ch) {
     const mine = pc;
-    ch.onopen = () => { if (mine !== pc) return; dc = ch; N.direct = true; status(); };
+    ch.onopen = () => { if (mine !== pc) return; dc = ch; dcAt = performance.now(); peerHears = true; N.direct = true; tries = 0; status(); };
     ch.onclose = () => { if (dc === ch) { dc = null; N.direct = false; status(); } };
-    ch.onmessage = e => { if (mine === pc && N.role && typeof e.data === 'string' && e.data.length < 9000) { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m && m.bye) { const was = cb.gone; leave(true); was && was(); } else data(m); } };
+    ch.onmessage = e => { if (mine === pc && N.role && typeof e.data === 'string' && e.data.length < 9000) { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m && m.bye) { const was = cb.gone; leave(true); was && was(); } else { dcAt = performance.now(); data(m); } } };
   }
   async function offer() {
     const p = newPc(); if (!p) return;
-    try { wire(p.createDataChannel('g', { ordered: false, maxRetransmits: 0 })); await p.setLocalDescription(await p.createOffer()); await gathered(p); if (p === pc) publish({ k: 'sdp', d: { type: 'offer', sdp: p.localDescription.sdp } }); } catch (e) {}
+    p.gen = rand(5); tries++;
+    try { wire(p.createDataChannel('g', { ordered: false, maxRetransmits: 0 })); const o = await p.createOffer(); if (p !== pc) return; publish({ k: 'sdp', d: { type: 'offer', sdp: o.sdp, g: p.gen } }); await p.setLocalDescription(o); } catch (e) {}
   }
   async function signal(d) {
     try {
       if (d.type === 'offer' && N.role === 'guest') {
-        const p = newPc(); if (!p) return; p.ondatachannel = e => wire(e.channel);
-        await p.setRemoteDescription(d); await p.setLocalDescription(await p.createAnswer()); await gathered(p);
-        if (p === pc) publish({ k: 'sdp', d: { type: 'answer', sdp: p.localDescription.sdp } });
-      } else if (d.type === 'answer' && N.role === 'host' && pc && pc.signalingState === 'have-local-offer') await pc.setRemoteDescription(d);
+        const p = newPc(); if (!p) return; p.gen = d.g; p.ondatachannel = e => wire(e.channel);
+        await p.setRemoteDescription({ type: 'offer', sdp: d.sdp }); flushIce(p);
+        const a = await p.createAnswer(); if (p !== pc) return;
+        publish({ k: 'sdp', d: { type: 'answer', sdp: a.sdp, g: d.g } }); await p.setLocalDescription(a);
+      } else if (d.type === 'answer' && N.role === 'host' && pc && pc.gen === d.g) { const p = pc; for (let i = 0; i < 20 && p.signalingState !== 'have-local-offer'; i++) await new Promise(ok => setTimeout(ok, 25)); await p.setRemoteDescription({ type: 'answer', sdp: d.sdp }); flushIce(p); }
     } catch (e) {}
   }
+  let relayAt = 0, echo = null;
   function send(d) {
     d.q = ++txSeq;
-    if (dc && dc.readyState === 'open') { if (dc.bufferedAmount < 20000) dc.send(JSON.stringify(d)); } else publish({ k: 'd', d });
+    // 직접 연결이 조용해지면 끊겼다고 판정될 때까지 기다리지 않고 바로 중계로도 보낸다
+    const open = dc && dc.readyState === 'open', hears = open && performance.now() - dcAt < 450;
+    d.h = hears ? 1 : 0;
+    if (open && dc.bufferedAmount < 20000) { try { dc.send(JSON.stringify(d)); } catch (e) {} }
+    if (!hears || !peerHears) { const t = performance.now(); if (t - relayAt > 60 || d.ping) { relayAt = t; publish({ k: 'd', d }); } }
   }
   function data(d) {
     if (!d || typeof d !== 'object') return;
     if (d.boot !== N.peerBoot) { N.peerBoot = d.boot; rxSeq = 0; remote = null; } // 상대가 새로고침함
     if (!(d.q > rxSeq)) return;
-    rxSeq = d.q; N.heard = performance.now();
+    rxSeq = d.q; N.heard = performance.now(); peerHears = d.h === 1;
+    if (d.pt) echo = [d.pt, performance.now()];
+    if (d.pe) N.rtt = Math.round(0.7 * (N.rtt || performance.now() - d.pe) + 0.3 * (performance.now() - d.pe));
     if (d.ping) return;
     N.fresh = N.heard;
     if (N.role === 'host') fromGuest(d); else fromHost(d);
@@ -241,7 +267,7 @@ const Net = (() => {
   }
   // 다음 장면이 올 때까지 이어서 움직이고, 내 선수는 입력에 바로 반응시킨다
   function coast(dt, inp) {
-    if (stale() > 600) return;
+    if (stale() > 700) return;
     if (G.slow > 0) { G.slow -= dt; dt *= 0.35; }
     for (const p of G.P) {
       const s = smooth(p); p.t += dt;
