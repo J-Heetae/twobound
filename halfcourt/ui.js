@@ -146,7 +146,7 @@
   const show = id => { for (const s of ['menu', 'how', 'pause', 'over', 'online']) $(s).hidden = s !== id; };
   const inGame = on => { $('hud').hidden = $('pad').hidden = $('pau').hidden = !on; };
   function begin() { wake(); clearInput(); $('toast').classList.remove('on'); show(null); inGame(true); opp = Net.role ? '친구' : '상대'; $('opName').textContent = opp; if (Net.role !== 'guest') Sim.reset('play', { target: save.tg, level: save.lv, friend: Net.role === 'host' }); else G.mode = 'play'; inp = G.input[0]; again = false; document.activeElement && document.activeElement.blur(); }
-  function menu() { Net.leave(); waiting(false); show('menu'); inGame(false); $('note').classList.remove('on'); $('meter').hidden = true; Sim.reset('demo'); inp = G.input[0]; }
+  function menu() { if (Net.role === 'host') mark(''); Net.leave(); Net.unwatch(); waiting(false); show('menu'); inGame(false); $('note').classList.remove('on'); $('meter').hidden = true; Sim.reset('demo'); inp = G.input[0]; }
   function pause() { if (!Net.role) G.mode = 'pause'; clearInput(); inGame(false); $('meter').hidden = true; $('pause').querySelector('h2').textContent = Net.role ? '경기는 계속되고 있어요' : '일시정지'; show('pause'); }
   function resume() { show(null); inGame(true); G.mode = 'play'; document.activeElement.blur(); }
   function finish(win) {
@@ -184,13 +184,15 @@
   }
   /* ---------- 친구와 대결 ---------- */
   const SITE = 'https://j-heetae.github.io/twobound/halfcourt/'; // 친구가 로그인 없이 들어올 수 있는 공개 주소
-  let again = false, waitOn = false;
+  let again = false, waitOn = false, quiet = 0, lobbyT = 0;
   function waiting(on) { if (on === waitOn) return; waitOn = on; $('wait').hidden = !on; }
   const say = s => { $('lobbyMsg').textContent = s; };
   const link = () => location.href.split('#')[0] + '#' + Net.code;
   function online(dt) {
-    waiting(Net.silent() > 1500);
-    if (Net.silent() > 40000) return gone();
+    waiting(Net.stale() > 1500);
+    // 화면이 켜져 있는 동안만 센다. 메신저에 다녀온 시간은 넣지 않는다
+    quiet = Net.silent() > 1500 ? quiet + dt : 0;
+    if (quiet > 45) return gone();
     if (Net.role === 'guest') {
       Net.holdClock(dt); Net.coast(dt, inp); Net.sendInput(inp, again);
       if (G.phase !== 'done' && !$('over').hidden && G.phase !== 'over') begin();
@@ -201,13 +203,19 @@
     }
   }
   function gone() { menu(); lobby(); say('친구가 나갔어요. 새 방을 만들어 다시 초대하세요.'); }
+  const mark = c => { try { if (c) sessionStorage.setItem('halfcourt-host', c); else sessionStorage.removeItem('halfcourt-host'); } catch (e) {} history.replaceState(null, '', c ? '#' + c : location.pathname + location.search); };
   function lobby() {
-    show('online'); $('room').hidden = true; $('make').hidden = $('joinRow').hidden = !Net.available; $('site').hidden = Net.available || !SITE; $('site').href = SITE || '#';
+    show('online'); $('found').innerHTML = '';
+    if (Net.available) Net.watch(rooms => {
+      $('found').innerHTML = rooms.map(c => `<button class="go" data-c="${c}">${c} 방에 들어가기</button>`).join('');
+      if (rooms.length && $('make').hidden === false) say('기다리는 방이 있어요. 친구가 알려 준 코드와 같은지 보고 들어가세요.');
+    });
+    $('room').hidden = true; $('make').hidden = $('joinRow').hidden = !Net.available; $('site').hidden = Net.available || !SITE; $('site').href = SITE || '#';
     say(Net.available ? '방을 만들고 링크를 보내면, 친구는 눌러서 바로 들어와요.' : SITE ? '온라인 대결은 아래 주소에서 할 수 있어요. 친구도 로그인 없이 들어와요.' : '온라인 대결은 아직 이 주소에서 할 수 없어요.');
   }
   const handlers = {
-    status() { if (Net.role === 'host' && !Net.linked) say(Net.broker ? '친구가 들어오면 바로 시작해요.' : '서버에 연결하는 중이에요.'); },
-    linked() { if (Net.role === 'host') { begin(); } else say('방을 찾았어요. 곧 시작해요.'); },
+    status() { if (Net.role && !Net.linked) say(Net.role === 'host' ? (Net.broker ? '방이 열렸어요. 링크를 보낸 뒤 이 화면으로 돌아와 기다려 주세요.' : '서버에 연결하는 중이에요.') : Net.broker ? '방을 찾는 중이에요. 친구 휴대폰에 게임 화면이 켜져 있어야 해요.' : '서버에 연결하는 중이에요.'); },
+    linked() { if (Net.role === 'host') { begin(); } else { clearTimeout(lobbyT); say('방을 찾았어요. 친구가 게임 화면으로 돌아오면 시작해요.'); } },
     start() { begin(); },
     event: onEvent,
     full() { menu(); lobby(); say('이미 두 명이 하고 있는 방이에요.'); },
@@ -215,7 +223,10 @@
   };
   const fail = () => { Net.leave(); lobby(); say('연결하지 못했어요. 인터넷을 확인하고 다시 눌러 주세요.'); };
   $('friend').onclick = lobby; $('onBack').onclick = menu;
-  $('make').onclick = () => { wake(); Net.open('host', '', handlers).catch(fail); $('make').hidden = $('joinRow').hidden = true; $('room').hidden = false; $('code').textContent = Net.code; $('invite').textContent = '초대 링크 보내기'; say('서버에 연결하는 중이에요.'); };
+  const slow = () => { clearTimeout(lobbyT); lobbyT = setTimeout(() => { if (Net.role && !Net.linked && !Net.broker) say('서버에 연결하지 못하고 있어요. 와이파이를 끄고 데이터로, 또는 반대로 바꿔 보세요.'); else if (Net.role === 'guest' && !Net.linked) say(`${Net.code} 방이 안 보여요. 친구에게 방 화면을 켜 두라고 하거나, 새 링크를 받아 주세요. 계속 찾고 있어요.`); }, 12000); };
+  $('found').onclick = e => { const c = e.target.dataset.c; if (c) join(c); };
+  $('make').onclick = () => host('');
+  function host(code) { wake(); Net.unwatch(); $('found').innerHTML = ''; Net.open('host', code, handlers).catch(fail); mark(Net.code); slow(); $('linkTxt').textContent = link(); $('make').hidden = $('joinRow').hidden = true; $('room').hidden = false; $('code').textContent = Net.code; $('invite').textContent = '초대 링크 보내기'; say('서버에 연결하는 중이에요.'); }
   $('invite').onclick = async () => {
     const url = link();
     try { if (navigator.share && touch) { await navigator.share({ title: '1대1 반코트', text: '농구 한 판 하자', url }); return; } } catch (e) { if (e.name === 'AbortError') return; }
@@ -224,10 +235,10 @@
   const join = c => {
     const code = c.trim().toUpperCase();
     if (!/^[A-Z2-9]{6}$/.test(code)) return say('방 코드는 여섯 글자예요.');
-    wake(); Net.open('guest', code, handlers).catch(fail); $('make').hidden = $('joinRow').hidden = true; say('방에 들어가는 중이에요. 친구의 게임 화면이 켜져 있어야 해요.');
+    wake(); Net.unwatch(); $('found').innerHTML = ''; Net.open('guest', code, handlers).catch(fail); slow(); $('make').hidden = $('joinRow').hidden = true; say('서버에 연결하는 중이에요.');
   };
   $('joinRow').onsubmit = e => { e.preventDefault(); $('codeIn').blur(); join($('codeIn').value); };
-  function invited() { const c = location.hash.slice(1); if (Net.available && /^[A-Z2-9]{6}$/.test(c) && !Net.role) { lobby(); $('codeIn').value = c; $('make').hidden = true; say('친구가 농구 한 판 하자고 불렀어요.'); } }
+  function invited() { const c = location.hash.slice(1); if (Net.available && /^[A-Z2-9]{6}$/.test(c) && !Net.role) { let mineCode = ''; try { mineCode = sessionStorage.getItem('halfcourt-host'); } catch (e) {} lobby(); if (mineCode === c) return host(c); $('codeIn').value = c; $('make').hidden = true; say('친구가 농구 한 판 하자고 불렀어요.'); } }
   addEventListener('hashchange', invited);
 
   const STEP = 1 / 120; let acc = 0, prev = 0, manual = false;
@@ -239,6 +250,6 @@
     View.render(dt, real);
   }
   function loop(t) { if (manual) return; const real = Math.min(1, (t - prev) / 1000 || 0); prev = t; frame(Math.min(real, 0.05), real); requestAnimationFrame(loop); }
-  menu(); invited(); requestAnimationFrame(loop);
+  show('menu'); inGame(false); Sim.reset('demo'); inp = G.input[0]; invited(); requestAnimationFrame(loop);
   window.halfcourt = { manual: () => { manual = true; }, frame, begin, finish, save };
 }

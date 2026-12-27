@@ -3,60 +3,95 @@
 const Net = (() => {
   const { G, B, SHOT, clamp } = Sim;
   const onLocal = ['localhost', '127.0.0.1'].includes(location.hostname), q = new URLSearchParams(location.search);
-  const BROKERS = onLocal && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+  const BROKERS = onLocal && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
   const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
   const available = onLocal || location.hostname.endsWith('github.io');
   const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), v => LETTERS[v % 32]).join('');
   const r3 = v => Math.round(v * 1000) / 1000;
 
-  const N = { role: null, code: '', available, linked: false, direct: false, broker: false, peer: null, heard: 0 };
-  let me = '', clients = [], seen = new Set(), n = 0, pc = null, dc = null, cb = {}, timers = [], txSeq = 0, rxSeq = 0, sendAt = 0;
+  const N = { role: null, code: '', available, linked: false, direct: false, broker: false, peer: null, heard: 0, fresh: 0 }; // heard: 마지막 신호, fresh: 마지막 경기 데이터
+  let me = '', clients = [], seen = new Set(), n = 0, pc = null, dc = null, cb = {}, timers = [], txSeq = 0, rxSeq = 0, sendAt = 0, boot = '', fullAt = 0, watching = null;
+  const LOBBY = 'halfcourt-v1/lobby';
 
   /* ---------- 연결 ---------- */
   function script(src) { return new Promise((ok, no) => { if (window.mqtt) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); }); }
   async function open(role, code, handlers) {
     leave();
+    fullAt = 0; boot = rand(6); // 새로 들어올 때마다 바뀌어, 상대가 순번을 처음부터 다시 센다
     try { me = sessionStorage.getItem('halfcourt-id') || ''; if (!me) sessionStorage.setItem('halfcourt-id', me = rand(10)); } catch (e) { me = rand(10); }
     Object.assign(N, { role, code: code || rand(6), linked: false, direct: false, broker: false, peer: null, heard: 0 });
     cb = handlers; txSeq = 0; rxSeq = 0; log = []; evId = 0; evSeen = -1; remote = null; R.shoot = 0;
     const my = N.code;
     await script('vendor/mqtt.min.js');
     if (N.code !== my || N.role !== role) return;
-    const topic = `halfcourt-v1/${N.code}`;
-    clients = BROKERS.map(url => {
-      const c = window.mqtt.connect(url, { clientId: 'hc' + rand(12), clean: true, keepalive: 25, reconnectPeriod: 2000, connectTimeout: 8000, queueQoSZero: false });
-      c.on('connect', () => c.subscribe(topic, err => { if (!err) { c.ready = true; status(); hello(); } }));
-      c.on('close', () => { c.ready = false; status(); });
-      c.on('error', () => {});
-      c.on('message', (t, buf) => { if (buf.length < 9000 && clients.includes(c)) relay(buf.toString()); });
-      return c;
-    });
-    timers.push(setInterval(hello, 1200));
+    connect();
+    timers.push(setInterval(hello, 1200), setInterval(() => { if (N.linked) send({ boot, ping: 1 }); }, 1000));
   }
+  function connect() {
+    const old = clients, topic = `halfcourt-v1/${N.code}`;
+    clients = brokers(topic, c => { status(); hello(); }, status, (c, s) => { if (clients.includes(c)) relay(s); });
+    old.forEach(c => c.end(true));
+  }
+  const brokers = (topic, up, down, got) => BROKERS.map(url => {
+    const c = window.mqtt.connect(url, { clientId: 'hc' + rand(12), clean: true, keepalive: 15, reconnectPeriod: 1500, connectTimeout: 8000, queueQoSZero: false });
+    c.on('connect', () => c.subscribe(topic, err => { if (!err) { c.ready = true; up(c); } }));
+    c.on('close', () => { c.ready = false; down(c); });
+    c.on('error', () => {});
+    c.on('message', (t, buf) => { if (buf.length < 9000) got(c, buf.toString()); });
+    return c;
+  });
+  // 메신저에 다녀오면 소켓이 살아 있는 척 죽어 있을 수 있어, 화면이 돌아오면 새로 잇는다
+  let hidAt = 0;
+  function back() {
+    if (!N.role || !clients.length || !hidAt || performance.now() - hidAt < 2500) { hidAt = 0; return; }
+    hidAt = 0; connect();
+    if (pc && pc.connectionState !== 'connected') { pc.close(); pc = dc = null; N.direct = false; }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hidAt = performance.now(); else back(); });
+  addEventListener('online', () => { if (N.role && clients.length) connect(); });
+
+  // 코드 없이 주소만 받은 친구도 찾을 수 있게, 기다리는 방을 알리고 듣는다
+  async function watch(fn) {
+    unwatch(); const w = watching = { fn, c: [], rooms: new Map() };
+    try { await script('vendor/mqtt.min.js'); } catch (e) { return; }
+    if (watching !== w) return;
+    const tell = () => { for (const [k, t] of w.rooms) if (performance.now() - t > 5000) w.rooms.delete(k); fn([...w.rooms.keys()]); };
+    w.c = brokers(LOBBY, () => {}, () => {}, (c, s) => {
+      let m; try { m = JSON.parse(s); } catch (e) { return; }
+      if (watching !== w || !m || !/^[A-Z2-9]{6}$/.test(m.code) || (w.rooms.size > 5 && !w.rooms.has(m.code))) return;
+      if (m.open) w.rooms.set(m.code, performance.now()); else w.rooms.delete(m.code);
+      tell();
+    });
+    w.t = setInterval(tell, 1500);
+  }
+  function unwatch() { if (!watching) return; clearInterval(watching.t); watching.c.forEach(c => c.end(true)); watching = null; }
+  const announce = open => { const s = JSON.stringify({ code: N.code, open }); for (const c of clients) if (c.ready) c.publish(LOBBY, s); };
   const status = () => { N.broker = clients.some(c => c.ready); cb.status && cb.status(); };
   function publish(m) {
     const s = JSON.stringify({ ...m, from: me, mid: me + Date.now().toString(36) + n++ });
     for (const c of clients) if (c.ready) c.publish(`halfcourt-v1/${N.code}`, s);
   }
-  const hello = () => { if (N.role === 'guest' && !N.direct && (!N.linked || !dc)) publish({ k: 'hi' }); };
+  const hello = () => { if (N.role === 'host' && !N.linked) announce(true); if (N.role === 'guest' && !N.direct && (!N.linked || !dc)) publish({ k: 'hi' }); };
   function relay(s) {
     let m; try { m = JSON.parse(s); } catch (e) { return; }
     if (!m || typeof m.from !== 'string' || typeof m.mid !== 'string' || m.from === me || seen.has(m.mid)) return;
     seen.add(m.mid); if (seen.size > 400) seen.delete(seen.values().next().value);
     if (N.role === 'host') {
       if (m.k === 'hi') {
-        if (N.peer && N.peer !== m.from) return publish({ k: 'full', to: m.from });
-        const first = !N.peer; N.peer = m.from; N.heard = performance.now();
+        // 링크를 다른 앱에서 다시 연 친구는 새 사람처럼 보인다. 먼저 온 쪽이 조용하면 자리를 넘긴다
+        if (N.peer && N.peer !== m.from && silent() < 3500) return publish({ k: 'full', to: m.from });
+        const first = N.peer !== m.from; N.peer = m.from; N.heard = performance.now();
         publish({ k: 'ok', to: m.from });
         if (first || !pc || pc.at < performance.now() - 9000) offer();
-        if (!N.linked) { N.linked = true; cb.linked(); }
+        if (!N.linked) { announce(false); N.linked = true; cb.linked(); }
         return;
       }
       if (m.from !== N.peer) return;
     } else {
       if (m.to && m.to !== me) return;
-      if (m.k === 'full') return cb.full();
+      // 방금 다른 창에서 나온 본인일 수 있어 잠시 더 두드려 본다
+      if (m.k === 'full') { fullAt = fullAt || performance.now(); if (performance.now() - fullAt > 6500) cb.full(); return; }
       if (m.k === 'ok') { N.peer = m.from; N.heard = performance.now(); if (!N.linked) { N.linked = true; cb.linked(); } return; }
       if (m.from !== N.peer) return;
     }
@@ -103,19 +138,21 @@ const Net = (() => {
     if (d.boot !== N.peerBoot) { N.peerBoot = d.boot; rxSeq = 0; remote = null; } // 상대가 새로고침함
     if (!(d.q > rxSeq)) return;
     rxSeq = d.q; N.heard = performance.now();
+    if (d.ping) return;
+    N.fresh = N.heard;
     if (N.role === 'host') fromGuest(d); else fromHost(d);
   }
   function leave(quiet) {
+    if (N.role === 'host' && !N.linked) announce(false);
     if (N.role && !quiet) { try { if (dc && dc.readyState === 'open') dc.send('{"bye":1}'); publish({ k: 'bye' }); } catch (e) {} }
     timers.forEach(clearInterval); timers = [];
     const old = clients, op = pc; clients = []; pc = dc = null;
     setTimeout(() => { old.forEach(c => c.end()); if (op) op.close(); }, 150);
     Object.assign(N, { role: null, linked: false, direct: false, peer: null });
   }
-  addEventListener('pagehide', () => { if (N.role && dc && N.role === 'host') { try { dc.send('{"bye":1}'); } catch (e) {} } });
   const silent = () => performance.now() - N.heard;
+  const stale = () => performance.now() - N.fresh;
   const due = () => { const t = performance.now(), gap = N.direct ? 30 : 66; if (t - sendAt < gap) return false; sendAt = t; return true; };
-  const boot = rand(6);
 
   /* ---------- 손님 → 방장: 입력 ---------- */
   const KEYS = ['jump', 'cross', 'layup', 'dunk', 'floater', 'steal'];
@@ -204,7 +241,7 @@ const Net = (() => {
   }
   // 다음 장면이 올 때까지 이어서 움직이고, 내 선수는 입력에 바로 반응시킨다
   function coast(dt, inp) {
-    if (silent() > 600) return;
+    if (stale() > 600) return;
     if (G.slow > 0) { G.slow -= dt; dt *= 0.35; }
     for (const p of G.P) {
       const s = smooth(p); p.t += dt;
@@ -227,5 +264,5 @@ const Net = (() => {
       B.x = s.x + s.ex; B.y = Math.max(0.12, s.y + s.ey); B.z = s.z + s.ez;
     }
   }
-  return Object.assign(N, { open, leave, silent, press, release, holdClock, meter, sendInput, sendState, record, afterStep, coast });
+  return Object.assign(N, { open, leave, stale, watch, unwatch, connect, silent, press, release, holdClock, meter, sendInput, sendState, record, afterStep, coast });
 })();

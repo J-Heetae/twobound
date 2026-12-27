@@ -69,6 +69,8 @@ legend{font-weight:700;font-size:15px;padding:0;margin-bottom:6px}
 .go.alt{background:#fff;box-shadow:0 5px 0 #a9b6ea;margin-top:12px}
 a.go{text-align:center;text-decoration:none}
 #code{font-size:58px;line-height:1.1;letter-spacing:.06em;margin-bottom:14px;user-select:text;-webkit-user-select:text}
+#linkTxt{margin:14px 0 0;font-size:15px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+#found button{margin-bottom:12px}
 #lobbyMsg{margin:0 0 16px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 #joinRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;margin-top:22px}
 #joinRow label{grid-column:1/-1;font-weight:700;font-size:15px}
@@ -136,7 +138,8 @@ td:first-child,th:first-child{text-align:left;font-weight:500}
 <div id="how" class="sheet mid" hidden><div class="panel"><h2>조작법</h2><dl class="moves"></dl><p></p><button class="go" id="howClose">닫기</button></div></div>
 <div id="online" class="sheet mid" hidden><div class="panel"><h2>친구와 대결</h2>
   <p id="lobbyMsg" role="status"></p>
-  <div id="room" hidden><div class="num" id="code"></div><button class="go" id="invite">초대 링크 보내기</button></div>
+  <div id="room" hidden><div class="num" id="code"></div><button class="go" id="invite">초대 링크 보내기</button><p id="linkTxt"></p></div>
+  <div id="found"></div>
   <button class="go" id="make">방 만들기</button>
   <form id="joinRow"><label for="codeIn">방 코드</label><input id="codeIn" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="go alt">들어가기</button></form>
   <a class="go" id="site" target="_blank" rel="noopener" hidden>온라인 대결 열기</a>
@@ -148,9 +151,9 @@ td:first-child,th:first-child{text-align:left;font-weight:500}
   <button class="go" id="again">다시 하기</button><button class="sub" id="toMenu">설정 바꾸기</button></div></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="sim.js"></script>
-<script src="view.js"></script>
-<script src="net.js"></script>
-<script src="ui.js"></script>
+<script src="sim.js?v=1798370269"></script>
+<script src="view.js?v=1798370269"></script>
+<script src="net.js?v=1798370269"></script>
+<script src="ui.js?v=1798370269"></script>
 </body>
 </html>
