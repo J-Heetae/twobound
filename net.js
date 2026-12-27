@@ -6,7 +6,7 @@ const BROKERS = test ? [test] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker
 
 export class Room {
   constructor(code, me, onMessage, onStatus) {
-    this.topic = `twobound-v1/${code}`; this.me = me; this.seen = new Set(); this.n = 0; this.closed = false;
+    this.topic = `twobound-v2/${code}`; this.me = me; this.seen = new Set(); this.n = 0; this.closed = false;
     this.clients = BROKERS.map(url => {
       const c = window.mqtt.connect(url, {
         clientId: 'tb' + Math.random().toString(36).slice(2, 14), clean: true, keepalive: 25, reconnectPeriod: 2000, connectTimeout: 8000, queueQoSZero: false,

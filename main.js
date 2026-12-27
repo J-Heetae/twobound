@@ -1,6 +1,6 @@
-import * as R from './rules.js';
-import { Court, COLORS } from './court.js';
-import { Room } from './net.js';
+import * as R from './rules.js?v=2';
+import { Court, COLORS } from './court.js?v=2';
+import { Room } from './net.js?v=2';
 
 const $ = id => document.getElementById(id);
 const store = { get(k) { try { return JSON.parse(localStorage.getItem('twobound:' + k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem('twobound:' + k, JSON.stringify(v)); } catch { } }, del(k) { try { localStorage.removeItem('twobound:' + k); } catch { } } };
@@ -14,6 +14,7 @@ let room = null, code = '', host = false, solo = false, name = '';
 let game = null;          // 화면에 보이는 상태
 let queue = [];           // 아직 재생하지 않은 상태들
 let latest = null;        // 가장 최신 상태
+let aim = { yaw: 0, pitch: 48 }, aimKey = '', lastG = null, drag = null;
 let busy = false, press = null, peerAt = 0, helloAt = 0, epoch = 0;
 
 // ---------- 소리 ----------
@@ -50,19 +51,35 @@ function render() {
   s.players.forEach((p, i) => { $('n' + i).textContent = p.name + (!solo && p.id === id ? ' (나)' : ''); $('s' + i).textContent = s.score[i]; $('p' + i).classList.toggle('turn', s.turn === i && s.winner < 0); });
   $('goalTo').textContent = solo ? '연습' : s.opts.target + '점';
   const my = mine(), pts = s.ft ? 1 : s.opts.reb;
-  $('gauge').hidden = !my; $('info').hidden = busy || s.winner >= 0;
+  $('gauge').hidden = $('shootBtn').hidden = $('jumpBtn').hidden = !my; $('air').hidden = s.winner >= 0; $('info').hidden = busy || s.winner >= 0;
   $('where').textContent = s.ft ? '자유투 라인' : `투바운드 자리 ${d.toFixed(1)}m`;
   $('pts').textContent = `넣으면 ${pts}점`;
-  $('hint').textContent = my ? (s.streak ? `${s.streak}개 연속! 꾹 눌렀다가 초록에서 떼세요` : '꾹 눌렀다가 초록에서 떼세요') : `${s.players[s.turn].name} 차례예요`;
-  const w = d > 7 ? .035 : .055, c = R.sweet(d); $('band').style.bottom = (c - w) * 100 + '%'; $('band').style.height = w * 200 + '%';
+  $('hint').textContent = !my ? `${s.players[s.turn].name} 차례예요` : s.streak ? `${s.streak}개 연속!` : '화면을 밀어 조준하고, 슛을 눌렀다 떼세요';
+  windUI(); band();
   $('over').hidden = s.winner < 0 || busy;
   if (s.winner >= 0) { $('overTitle').textContent = s.players[s.winner].id === id ? '이겼어요!' : `${s.players[s.winner].name} 승리`; $('overScore').textContent = `${s.score[0]} : ${s.score[1]}`; }
 }
-function settle() { court.setSpot(game.spot, game.turn, game.players.length); render(); }
+// 바람 화살표는 던지는 사람이 골대를 볼 때 기준이에요 (위쪽이 골대 방향)
+function windUI() {
+  const [x, z] = game.wind, d = R.dist(game.spot), ux = -game.spot[0] / d, uz = -game.spot[1] / d, right = x * -uz + z * ux, fwd = x * ux + z * uz;
+  $('arrow').style.transform = `rotate(${Math.atan2(right, fwd) * 180 / Math.PI}deg)`; $('windTxt').textContent = `바람 ${Math.hypot(x, z).toFixed(1)}m/s`;
+}
+// 연습에서만 바람이 없을 때의 알맞은 힘을 보여줘요
+function band() {
+  const g = solo && mine() ? R.idealPower(game.spot, aim.pitch) : null; $('band').hidden = g === null;
+  if (g !== null) { $('band').style.bottom = (g - .02) * 100 + '%'; $('band').style.height = '4%'; }
+  $('lastG').hidden = lastG === null; if (lastG !== null) $('lastG').style.bottom = lastG * 100 + '%';
+}
+function settle() {
+  const s = game, key = s.game + '/' + s.turn + '/' + s.spot; court.setSpot(s.spot, s.turn, s.players.length, s.wind);
+  // 자리가 바뀌면 대충 골대 쪽만 보고 시작해요. 정확한 조준은 직접.
+  if (key !== aimKey) { aimKey = key; aim = { yaw: (Math.random() < .5 ? -1 : 1) * (.04 + Math.random() * .08), pitch: 42 + Math.random() * 8 }; }
+  render();
+}
 
 // ---------- 진행 ----------
 function start(s) {
-  epoch++; game = latest = s; queue = []; busy = false; press = null; court.marks.forEach(m => m.visible = false); $('pop').className = ''; court.setAim(false);
+  epoch++; aimKey = ''; lastG = null; game = latest = s; queue = []; busy = false; press = null; court.marks.forEach(m => m.visible = false); $('pop').className = ''; court.setAim(false);
   show('game'); settle(); save();
 }
 function save() { if (room && !solo && latest) store.set('room', { code, host, name, state: latest, at: Date.now() }); }
@@ -77,8 +94,8 @@ async function drain() {
   const s = queue.shift(), my = epoch;
   if (s.v !== game.v + 1 || !s.shot || s.game !== game.game) { game = s; if (!queue.length) { court.marks.forEach(m => m.visible = false); } settle(); return drain(); }
   busy = true; cancelPress(); render();
-  const by = s.shot.by, sim = R.simulate(s.shot.from, s.shot.vel);
-  await court.shoot(sim, e => {
+  const by = s.shot.by, sim = R.simulate(s.shot.from, s.shot, s.shot.wind);
+  await court.shoot(sim, s.shot.y, e => {
     if (my !== epoch) return; sound(e);
     if (e.type === 'goal') pop('골!', `+${s.shot.pts}점`, 'goal');
     if (e.type === 'floor' && sim.type === 'rim' && e.n === 2) pop('투바운드!', solo ? '여기서 다시 던져요' : `${s.players[s.turn].name}, 여기서 던져요`);
@@ -89,34 +106,39 @@ async function drain() {
   if (s.winner >= 0) pop(s.winner === by ? '게임 끝!' : '', '', 'goal');
   drain();
 }
-function shoot(g, ang) {
+function shoot(a) {
   if (!mine() || queue.length) return;
-  const s = R.applyShot(game, R.launch(game.spot, g, ang));
+  const s = R.applyShot(game, R.launch(game.spot, a));
   receive(s); if (room) room.send({ t: 'state', s });
 }
 
 // ---------- 조작 ----------
-const cv = $('court');
-const cancelPress = () => { press = null; court.setAim(false); $('needle').style.bottom = '0%'; $('gauge').classList.remove('on'); };
-const aimOf = (p, now) => {
-  const t = (now - p.t) / 1000, dx = p.x - p.x0, m = Math.sign(dx) * Math.max(0, Math.abs(dx) - 14), d = R.dist(game.spot);
-  return { t, g: R.gauge(t), ang: Math.max(-.3, Math.min(.3, m / Math.min(innerWidth, 500) * .5)) + R.swayAmp(d) * Math.sin(t * 4 + p.ph) };
+// 화면 밀기 = 좌우·위아래 조준, 슛 버튼을 누르는 시간 = 힘, 누른 채 점프 = 점프슛
+const cv = $('court'), sb = $('shootBtn'), jb = $('jumpBtn');
+const cancelPress = () => { press = null; drag = null; court.setAim(false); $('needle').style.bottom = '0%'; $('gauge').classList.remove('on'); };
+const now3 = now => {
+  const t = press ? (now - press.t) / 1000 : 0, air = press?.jump ? (now - press.jump) / 1000 : 0, up = air < R.JUMP_T ? air : 0, w = R.swayAmp(R.dist(game.spot), t, up > 0), k = now / 1000;
+  return { t, air: up, g: R.gauge(t), yaw: aim.yaw + w * (Math.sin(k * 2.9) + Math.sin(k * 4.7 + 1)) / 1.5, pitch: aim.pitch + w * 40 * Math.sin(k * 3.7 + 2) };
 };
-cv.addEventListener('pointerdown', e => {
-  wake(); if (press) return cancelPress(); if (!mine()) return;
-  try { cv.setPointerCapture(e.pointerId); } catch { }
-  press = { id: e.pointerId, t: performance.now(), x0: e.clientX, x: e.clientX, ph: Math.random() * 6.28 }; $('gauge').classList.add('on');
+const grab = (el, e) => { try { el.setPointerCapture(e.pointerId); } catch { } };
+cv.addEventListener('pointerdown', e => { wake(); if (drag || !mine()) return; grab(cv, e); drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; });
+cv.addEventListener('pointermove', e => {
+  if (drag?.id !== e.pointerId) return;
+  aim.yaw = Math.max(-.6, Math.min(.6, aim.yaw + (e.clientX - drag.x) * .0011)); aim.pitch = Math.max(R.PITCH[0], Math.min(R.PITCH[1], aim.pitch - (e.clientY - drag.y) * .09)); drag.x = e.clientX; drag.y = e.clientY;
 });
-cv.addEventListener('pointermove', e => { if (press?.id === e.pointerId) press.x = e.clientX; });
-cv.addEventListener('pointerup', e => {
-  if (press?.id !== e.pointerId) return; const a = aimOf(press, performance.now()); cancelPress();
-  if (a.t < .15) return tip('화면을 꾹 누르고 있으면 게이지가 올라가요'); shoot(a.g, a.ang);
+for (const n of ['pointerup', 'pointercancel']) cv.addEventListener(n, e => { if (drag?.id === e.pointerId) { drag = null; if (game) band(); } });
+sb.addEventListener('pointerdown', e => { wake(); if (press || !mine()) return; grab(sb, e); press = { id: e.pointerId, t: performance.now(), jump: 0 }; $('gauge').classList.add('on'); });
+sb.addEventListener('pointerup', e => {
+  if (press?.id !== e.pointerId) return; const a = now3(performance.now()); cancelPress();
+  if (a.t < .15) return tip('슛을 꾹 누르고 있으면 힘이 차요'); lastG = a.g; shoot(a);
 });
-cv.addEventListener('pointercancel', cancelPress); cv.addEventListener('contextmenu', e => e.preventDefault());
+sb.addEventListener('pointercancel', cancelPress);
+jb.addEventListener('pointerdown', () => { wake(); if (!press) return tip('슛을 누르고 있는 동안 점프를 누르세요'); if (!press.jump) press.jump = performance.now(); });
+for (const el of [cv, sb, jb]) el.addEventListener('contextmenu', e => e.preventDefault());
 let last = performance.now();
 (function loop(now) {
   requestAnimationFrame(loop); const dt = Math.min(.05, Math.max(0, (now - last) / 1000)); last = now;
-  if (press && mine()) { const a = aimOf(press, now); court.setAim(true, a.ang); $('needle').style.bottom = a.g * 100 + '%'; }
+  if (mine()) { const a = now3(performance.now()); court.setAim(true, a.yaw, a.pitch, press ? R.speed(a.g) : 6, !!press, R.lift(a.air)); $('needle').style.bottom = a.g * 100 + '%'; $('angle').textContent = `각도 ${Math.round(aim.pitch)}°`; }
   court.frame(dt);
 })(last);
 
@@ -132,13 +154,14 @@ function openRoom(c, asHost, state = null) {
 }
 function leave() { if (room) { room.send({ t: 'bye' }); const r = room; room = null; setTimeout(() => r.close(), 200); } epoch++; store.del('room'); solo = false; game = latest = null; queue = []; busy = false; cancelPress(); court.mode = 'menu'; court.play = null; court.marks.forEach(m => m.visible = false); court.players = 2; try { history.replaceState(null, '', location.pathname + location.search); } catch { } $('over').hidden = true; joinMode(''); show('home'); }
 const beat = () => room?.send(latest ? { t: 'state', s: latest } : { t: host ? 'open' : 'hello', name });
+const seed = () => crypto.getRandomValues(new Uint32Array(1))[0];
 const target = () => +document.querySelector('[name=target]:checked').value, reb = () => +document.querySelector('[name=reb]:checked').value;
 function onMessage(m) {
   if (!room) return;
   const known = !latest || latest.players.some(p => p.id === m.from);
   if (m.t === 'hello') {
     if (!host && !latest) return;
-    if (!latest) { peerAt = Date.now(); start(R.newGame([{ id, name }, { id: m.from.slice(0, 24), name: clean(m.name) || '친구' }], room.opts, Math.random() < .5 ? 0 : 1)); }
+    if (!latest) { peerAt = Date.now(); start(R.newGame([{ id, name }, { id: m.from.slice(0, 24), name: clean(m.name) || '친구' }], { ...room.opts, seed: seed() }, Math.random() < .5 ? 0 : 1)); }
     room.send(latest.players.some(p => p.id === m.from) ? { t: 'state', s: latest } : { t: 'full', to: m.from });
   } else if (m.t === 'state') {
     const s = R.cleanState(m.s); if (!s || !known) return;
@@ -168,7 +191,7 @@ function joinMode(c) { document.body.classList.toggle('invited', !!c); $('joinCo
 const blocked = () => embedded && (tip('미리보기에서는 연습만 돼요'), true);
 $('make').onclick = () => { wake(); if (blocked() || !getName()) return; const o = { target: target(), reb: reb() }; store.set('opts', o); openRoom(rand(6), true); room.opts = o; $('rule').textContent = `${o.target}점 먼저 내면 승리, 투바운드 자리 골은 ${o.reb}점`; };
 $('joinForm').onsubmit = e => { e.preventDefault(); wake(); if (blocked()) return; const c = $('joinCode').value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c.length !== 6) return tip('방 코드는 여섯 글자예요'); if (getName()) openRoom(c, false); };
-$('soloBtn').onclick = () => { wake(); solo = true; start(R.newGame([{ id, name: clean($('name').value) || '나' }], { target: 9999, reb: reb() }, 0)); };
+$('soloBtn').onclick = () => { wake(); solo = true; start(R.newGame([{ id, name: clean($('name').value) || '나' }], { target: 9999, reb: reb(), seed: seed() }, 0)); };
 $('other').onclick = () => { joinMode(''); try { history.replaceState(null, '', location.pathname + location.search); } catch { } };
 const url = () => location.origin + location.pathname + location.search + '#' + code;
 $('share').onclick = async () => {
@@ -192,4 +215,4 @@ if (/^[A-Z0-9]{6}$/.test(hash) && !embedded) {
   if (s) { name = saved.name; openRoom(hash, saved.host, s); } else joinMode(hash);
 }
 addEventListener('hashchange', () => location.reload());
-if (['localhost', '127.0.0.1'].includes(location.hostname)) window.dev = { shoot, R, get game() { return game; }, get busy() { return busy; }, court };
+if (['localhost', '127.0.0.1'].includes(location.hostname)) window.dev = { shoot, R, get aim() { return aim; }, get game() { return game; }, get busy() { return busy; }, court };

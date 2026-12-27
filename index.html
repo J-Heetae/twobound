@@ -9,10 +9,10 @@
 <meta property="og:title" content="투바운드 한 판 하자!"><meta property="og:description" content="못 넣은 공이 두 번 튕긴 자리, 거기가 네 자리야.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Do+Hyeon&family=Gowun+Dodum&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
-<canvas id="court" aria-label="농구 코트. 꾹 눌렀다가 떼면 공을 던져요."></canvas>
+<canvas id="court" aria-label="농구 코트. 밀어서 조준해요."></canvas>
 
 <main data-view="home" class="sheet">
   <h1>투바운드</h1>
@@ -46,7 +46,9 @@
 <section data-view="game" id="hud" hidden>
   <header id="board"><div id="p0" class="side"><span id="n0"></span><b id="s0">0</b></div><div id="goalTo"></div><div id="p1" class="side"><b id="s1">0</b><span id="n1"></span></div></header>
   <nav><button id="exit">나가기</button><button id="mute"></button></nav>
-  <div id="gauge" hidden><i id="band"></i><i id="needle"></i></div>
+  <div id="gauge" hidden><i id="band"></i><i id="lastG" hidden></i><i id="needle"></i></div>
+  <div id="air"><span id="arrow" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2l7 9h-4.500v11h-5V11H5z" fill="currentColor"/></svg></span><b id="windTxt"></b><b id="angle"></b></div>
+  <button id="jumpBtn">점프</button><button id="shootBtn">슛</button>
   <div id="info"><p><b id="where"></b><span id="pts"></span></p><p id="hint" role="status"></p></div>
   <div id="over" class="sheet" hidden><h2 id="overTitle"></h2><p id="overScore" class="code"></p><button id="again" class="main">한 판 더</button><p>진 사람이 먼저 던져요.</p><div class="row"><button class="text leave">나가기</button></div></div>
   <div id="sure" class="sheet" hidden><h2>게임에서 나갈까요?</h2><button id="stay" class="main">계속하기</button><div class="row"><button id="go" class="text">나가기</button></div></div>
@@ -55,6 +57,6 @@
 <div id="link" role="status" hidden></div>
 <div id="tip" role="status"></div>
 <script src="vendor/mqtt.min.js"></script>
-<script type="module" src="main.js"></script>
+<script type="module" src="main.js?v=2"></script>
 </body>
 </html>

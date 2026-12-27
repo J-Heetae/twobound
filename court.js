@@ -1,6 +1,6 @@
 // 아파트 단지 농구장. three.js로 그려요.
 import * as T from './vendor/three.min.js';
-import { RIM_Y, RIM_R, BALL_R, BOARD_Z, RELEASE_Y, FT, dist } from './rules.js';
+import { RIM_Y, RIM_R, BALL_R, BOARD_Z, RELEASE_Y, FT, dist } from './rules.js?v=2';
 
 export const COLORS = ['#ff5a4e', '#2f6bff'];
 const lam = (c, o = {}) => new T.MeshLambertMaterial({ color: c, ...o });
@@ -142,6 +142,9 @@ export class Court {
     this.here = mesh(new T.RingGeometry(.5, .6, 40), new T.MeshBasicMaterial({ color: '#ffd23e', transparent: true, depthWrite: false, side: T.DoubleSide })); this.here.rotation.x = -Math.PI / 2; s.add(this.here);
     // 조준
     this.aim = new T.Group(); this.aim.visible = false; s.add(this.aim);
+    this.dots = []; for (let i = 0; i < 7; i++) { const c = mesh(new T.SphereGeometry(.05 - i * .004, 10, 8), new T.MeshBasicMaterial({ color: '#ffd23e', transparent: true, opacity: 1 - i * .11 })); this.aim.add(c); this.dots.push(c); }
+    // 바람에 날리는 잎
+    this.wind = [0, 0]; this.leaves = Array.from({ length: 34 }, (_, i) => { const m = mesh(new T.PlaneGeometry(.13, .08), new T.MeshBasicMaterial({ color: ['#ffd23e', '#ff8a6b', '#fff3d6'][i % 3], side: T.DoubleSide }), Math.random() * 16 - 8, Math.random() * 5, Math.random() * 14 - 3); s.add(m); return m; });
     this.chev = []; for (let i = 0; i < 6; i++) { const c = mesh(new T.CircleGeometry(.13, 3), new T.MeshBasicMaterial({ color: '#fff', transparent: true, opacity: .9, depthWrite: false })); c.rotation.set(-Math.PI / 2, 0, Math.PI / 2); this.aim.add(c); this.chev.push(c); }
     this.pin = mesh(new T.ConeGeometry(.09, .22, 4), new T.MeshBasicMaterial({ color: '#ffd23e', fog: false })); this.pin.rotation.x = Math.PI; this.aim.add(this.pin);
 
@@ -153,16 +156,19 @@ export class Court {
     const w = innerWidth, h = innerHeight; this.r.setSize(w, h, false);
     this.cam.aspect = w / h; this.cam.fov = w < h ? 64 : 46; this.cam.updateProjectionMatrix();
   }
-  setSpot(spot, who, players = 2) { this.spot = spot; this.who = who; this.players = players; this.mode = 'ready'; this.play = null; }
-  setAim(on, ang = 0) {
-    this.aim.visible = on; this.hold = on ? 1 : 0; if (!on) return;
+  setSpot(spot, who, players = 2, wind = [0, 0]) { this.lift = 0; this.wind = wind; this.spot = spot; this.who = who; this.players = players; this.mode = 'ready'; this.play = null; }
+  // 조준은 내 차례 내내 보이고, hold는 힘을 모으는 중인지예요
+  setAim(on, ang = 0, pitch = 50, v = 6, hold = false, lift = 0) {
+    this.aim.visible = on; this.hold = hold ? 1 : 0; this.lift = lift; if (!on) return;
     const d = dist(this.spot), ux = -this.spot[0] / d, uz = -this.spot[1] / d, c = Math.cos(ang), s = Math.sin(ang), x = ux * c - uz * s, z = uz * c + ux * s;
     this.chev.forEach((m, i) => { const k = .8 + i * Math.max(.3, (d - 1.2) / 6); m.position.set(this.spot[0] + x * k, .02, this.spot[1] + z * k); m.rotation.z = Math.atan2(-z, x); });
+    const p = pitch * Math.PI / 180, h = Math.cos(p) * v, u = Math.sin(p) * v, y0 = RELEASE_Y + lift;
+    this.dots.forEach((m, i) => { const t = .05 + i * .035; m.position.set(this.spot[0] + x * h * t, y0 + u * t - 4.9 * t * t, this.spot[1] + z * h * t); });
     this.pin.position.set(this.spot[0] + x * d, RIM_Y + .75, this.spot[1] + z * d);
   }
   // 슛을 재생하고 끝나면 알려줘요
-  shoot(sim, onEvent) {
-    this.setAim(false); this.mode = 'fly'; this.marks.forEach(m => m.visible = false);
+  shoot(sim, y0, onEvent) {
+    this.setAim(false); this.mode = 'fly'; this.rise = Math.max(0, y0 - RELEASE_Y); this.marks.forEach(m => m.visible = false);
     return new Promise(done => { this.play = { sim, t: 0, e: 0, onEvent, done, loose: false }; });
   }
   frame(dt) {
@@ -200,14 +206,18 @@ export class Court {
       else { x += bx * .28; z += bz * .28; }
       const kk = this.mode === 'fly' ? 0 : 1 - Math.exp(-dt * 7);
       g.position.x = ease(g.position.x, x, kk); g.position.z = ease(g.position.z, z, kk);
-      const fly = me && this.mode === 'fly' && p, hop = fly && p.t < .5 ? Math.sin(p.t / .5 * Math.PI) * .3 : 0;
-      g.position.y = hop - (me && this.hold ? .1 : 0); g.rotation.y = Math.atan2(g.position.x, g.position.z);
+      const fly = me && this.mode === 'fly' && p, hop = fly ? (this.rise > .02 ? Math.max(0, this.rise - 4.9 * p.t * p.t) : p.t < .4 ? Math.sin(p.t / .4 * Math.PI) * .08 : 0) : me ? this.lift || 0 : 0;
+      g.position.y = hop - (me && this.hold && !this.lift ? .1 : 0); g.rotation.y = Math.atan2(g.position.x, g.position.z);
       g.shadow.position.set(g.position.x, .011, g.position.z);
       const up = me ? (this.mode === 'fly' ? (p && p.t < .9 ? 2.9 : .3) : this.mode === 'ready' ? 2.05 + this.hold * .35 : 1.2) : .15 + Math.sin(this.t * 2) * .05;
       g.arms.forEach(a => { a.rotation.x = ease(a.rotation.x, up, 1 - Math.exp(-dt * 14)); a.rotation.z = me ? a.userData.s * -.32 : a.userData.s * .12; });
     });
     if (!p && this.mode !== 'fly') {
-      const g = this.people[this.who]; B.set(g.position.x - bx * .3, RELEASE_Y - .32 + g.position.y - this.hold * .08, g.position.z - bz * .3);
+      const g = this.people[this.who]; B.set(g.position.x - bx * .3, RELEASE_Y - .32 + g.position.y + .12 + this.hold * .1, g.position.z - bz * .3);
+    }
+    for (const [i, m] of this.leaves.entries()) {
+      const f = m.position; f.x += (this.wind[0] * .8 + Math.sin(this.t * 2 + i) * .15) * dt; f.z += (this.wind[1] * .8) * dt; f.y -= (.25 + i % 4 * .06) * dt; m.rotation.x += dt * (1 + i % 3); m.rotation.y += dt * 1.3;
+      if (f.y < 0) f.y = 5; if (f.x > 9) f.x = -9; if (f.x < -9) f.x = 9; if (f.z > 12) f.z = -4; if (f.z < -4) f.z = 12;
     }
     this.shadow.position.set(B.x, .014, B.z); this.shadow.scale.setScalar(Math.max(.5, 1.25 - B.y * .13));
     this.marks.forEach(m => { if (m.visible) m.scale.setScalar(ease(m.scale.x, 1, 1 - Math.exp(-dt * 9))); });
