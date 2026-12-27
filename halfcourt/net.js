@@ -1,0 +1,231 @@
+// 친구와 온라인 대결. 공개 MQTT 중계로 서로를 찾고, 되면 WebRTC로 두 기기를 직접 잇는다(안 되면 중계로 계속).
+// 방장의 기기가 경기를 계산하고, 손님은 입력을 보내고 받은 장면을 그린다.
+const Net = (() => {
+  const { G, B, SHOT, clamp } = Sim;
+  const onLocal = ['localhost', '127.0.0.1'].includes(location.hostname), q = new URLSearchParams(location.search);
+  const BROKERS = onLocal && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+  const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+  const available = onLocal || location.hostname.endsWith('github.io');
+  const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), v => LETTERS[v % 32]).join('');
+  const r3 = v => Math.round(v * 1000) / 1000;
+
+  const N = { role: null, code: '', available, linked: false, direct: false, broker: false, peer: null, heard: 0 };
+  let me = '', clients = [], seen = new Set(), n = 0, pc = null, dc = null, cb = {}, timers = [], txSeq = 0, rxSeq = 0, sendAt = 0;
+
+  /* ---------- 연결 ---------- */
+  function script(src) { return new Promise((ok, no) => { if (window.mqtt) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); }); }
+  async function open(role, code, handlers) {
+    leave();
+    try { me = sessionStorage.getItem('halfcourt-id') || ''; if (!me) sessionStorage.setItem('halfcourt-id', me = rand(10)); } catch (e) { me = rand(10); }
+    Object.assign(N, { role, code: code || rand(6), linked: false, direct: false, broker: false, peer: null, heard: 0 });
+    cb = handlers; txSeq = 0; rxSeq = 0; log = []; evId = 0; evSeen = -1; remote = null; R.shoot = 0;
+    const my = N.code;
+    await script('vendor/mqtt.min.js');
+    if (N.code !== my || N.role !== role) return;
+    const topic = `halfcourt-v1/${N.code}`;
+    clients = BROKERS.map(url => {
+      const c = window.mqtt.connect(url, { clientId: 'hc' + rand(12), clean: true, keepalive: 25, reconnectPeriod: 2000, connectTimeout: 8000, queueQoSZero: false });
+      c.on('connect', () => c.subscribe(topic, err => { if (!err) { c.ready = true; status(); hello(); } }));
+      c.on('close', () => { c.ready = false; status(); });
+      c.on('error', () => {});
+      c.on('message', (t, buf) => { if (buf.length < 9000 && clients.includes(c)) relay(buf.toString()); });
+      return c;
+    });
+    timers.push(setInterval(hello, 1200));
+  }
+  const status = () => { N.broker = clients.some(c => c.ready); cb.status && cb.status(); };
+  function publish(m) {
+    const s = JSON.stringify({ ...m, from: me, mid: me + Date.now().toString(36) + n++ });
+    for (const c of clients) if (c.ready) c.publish(`halfcourt-v1/${N.code}`, s);
+  }
+  const hello = () => { if (N.role === 'guest' && !N.direct && (!N.linked || !dc)) publish({ k: 'hi' }); };
+  function relay(s) {
+    let m; try { m = JSON.parse(s); } catch (e) { return; }
+    if (!m || typeof m.from !== 'string' || typeof m.mid !== 'string' || m.from === me || seen.has(m.mid)) return;
+    seen.add(m.mid); if (seen.size > 400) seen.delete(seen.values().next().value);
+    if (N.role === 'host') {
+      if (m.k === 'hi') {
+        if (N.peer && N.peer !== m.from) return publish({ k: 'full', to: m.from });
+        const first = !N.peer; N.peer = m.from; N.heard = performance.now();
+        publish({ k: 'ok', to: m.from });
+        if (first || !pc || pc.at < performance.now() - 9000) offer();
+        if (!N.linked) { N.linked = true; cb.linked(); }
+        return;
+      }
+      if (m.from !== N.peer) return;
+    } else {
+      if (m.to && m.to !== me) return;
+      if (m.k === 'full') return cb.full();
+      if (m.k === 'ok') { N.peer = m.from; N.heard = performance.now(); if (!N.linked) { N.linked = true; cb.linked(); } return; }
+      if (m.from !== N.peer) return;
+    }
+    if (m.k === 'sdp') return signal(m.d);
+    if (m.k === 'd') return data(m.d);
+    if (m.k === 'bye') { const was = cb.gone; leave(true); was && was(); }
+  }
+  function newPc() {
+    if (pc) pc.close();
+    if (!window.RTCPeerConnection) return null;
+    pc = new RTCPeerConnection({ iceServers: ICE }); pc.at = performance.now();
+    const mine = pc;
+    pc.onconnectionstatechange = () => { if (mine === pc && ['failed', 'closed', 'disconnected'].includes(mine.connectionState)) { N.direct = false; dc = null; status(); } };
+    return pc;
+  }
+  // 후보를 다 모은 뒤 한 번에 보낸다
+  const gathered = p => new Promise(ok => { if (p.iceGatheringState === 'complete') return ok(); const t = setTimeout(ok, 1800); p.onicegatheringstatechange = () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); ok(); } }; });
+  // 끝난 연결에서 늦게 도착한 메시지는 버린다
+  function wire(ch) {
+    const mine = pc;
+    ch.onopen = () => { if (mine !== pc) return; dc = ch; N.direct = true; status(); };
+    ch.onclose = () => { if (dc === ch) { dc = null; N.direct = false; status(); } };
+    ch.onmessage = e => { if (mine === pc && N.role && typeof e.data === 'string' && e.data.length < 9000) { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m && m.bye) { const was = cb.gone; leave(true); was && was(); } else data(m); } };
+  }
+  async function offer() {
+    const p = newPc(); if (!p) return;
+    try { wire(p.createDataChannel('g', { ordered: false, maxRetransmits: 0 })); await p.setLocalDescription(await p.createOffer()); await gathered(p); if (p === pc) publish({ k: 'sdp', d: { type: 'offer', sdp: p.localDescription.sdp } }); } catch (e) {}
+  }
+  async function signal(d) {
+    try {
+      if (d.type === 'offer' && N.role === 'guest') {
+        const p = newPc(); if (!p) return; p.ondatachannel = e => wire(e.channel);
+        await p.setRemoteDescription(d); await p.setLocalDescription(await p.createAnswer()); await gathered(p);
+        if (p === pc) publish({ k: 'sdp', d: { type: 'answer', sdp: p.localDescription.sdp } });
+      } else if (d.type === 'answer' && N.role === 'host' && pc && pc.signalingState === 'have-local-offer') await pc.setRemoteDescription(d);
+    } catch (e) {}
+  }
+  function send(d) {
+    d.q = ++txSeq;
+    if (dc && dc.readyState === 'open') { if (dc.bufferedAmount < 20000) dc.send(JSON.stringify(d)); } else publish({ k: 'd', d });
+  }
+  function data(d) {
+    if (!d || typeof d !== 'object') return;
+    if (d.boot !== N.peerBoot) { N.peerBoot = d.boot; rxSeq = 0; remote = null; } // 상대가 새로고침함
+    if (!(d.q > rxSeq)) return;
+    rxSeq = d.q; N.heard = performance.now();
+    if (N.role === 'host') fromGuest(d); else fromHost(d);
+  }
+  function leave(quiet) {
+    if (N.role && !quiet) { try { if (dc && dc.readyState === 'open') dc.send('{"bye":1}'); publish({ k: 'bye' }); } catch (e) {} }
+    timers.forEach(clearInterval); timers = [];
+    const old = clients, op = pc; clients = []; pc = dc = null;
+    setTimeout(() => { old.forEach(c => c.end()); if (op) op.close(); }, 150);
+    Object.assign(N, { role: null, linked: false, direct: false, peer: null });
+  }
+  addEventListener('pagehide', () => { if (N.role && dc && N.role === 'host') { try { dc.send('{"bye":1}'); } catch (e) {} } });
+  const silent = () => performance.now() - N.heard;
+  const due = () => { const t = performance.now(), gap = N.direct ? 30 : 66; if (t - sendAt < gap) return false; sendAt = t; return true; };
+  const boot = rand(6);
+
+  /* ---------- 손님 → 방장: 입력 ---------- */
+  const KEYS = ['jump', 'cross', 'layup', 'dunk', 'floater', 'steal'];
+  const R = { shoot: 0, hold: false, held: 0, t: 0, saw: false, c: [0, 0, 0, 0, 0, 0] }; // 손님 쪽 버튼 상태
+  let remote = null; // 방장이 마지막으로 처리한 손님의 누름 횟수
+  function press(k) {
+    if (k !== 'shoot') { R.c[KEYS.indexOf(k)]++; return; }
+    const m = G.P[0]; R.shoot++; R.hold = true; R.held = 0; R.saw = false; R.t = G.phase === 'live' && Sim.has(m) && !m.act ? 1e-4 : 0;
+  }
+  function release() { if (R.hold) { R.hold = false; R.held = R.t; } }
+  // 손님 화면의 슛 게이지는 전송 지연과 상관없이 자기 손 기준으로 흐른다
+  function holdClock(dt) {
+    if (!R.hold) return;
+    const m = G.P[0], shooting = m.act === 'shot' && !m.d.done;
+    if (shooting) R.saw = true;
+    if (R.t > 0) R.t += dt; else if (shooting) R.t = Math.max(1e-4, m.t);
+    if (R.t > 1 && !R.saw) R.t = 0;
+    if (R.saw && R.t >= SHOT.max) { R.t = SHOT.max; release(); }
+  }
+  const meter = () => (R.hold && R.t > 0 && (R.saw || R.t < 0.6) ? R.t : -1);
+  function sendInput(inp, again) {
+    if (due()) send({ boot, m: [r3(inp.mx), r3(inp.mz), inp.sprint ? 1 : 0], s: [R.shoot, R.hold ? 1 : 0, r3(R.held)], c: R.c, ag: again });
+  }
+  const num = (v, a, b) => (Number.isFinite(v) ? clamp(v, a, b) : 0);
+  function fromGuest(d) {
+    if (!Array.isArray(d.m) || !Array.isArray(d.s) || !Array.isArray(d.c)) return;
+    const i = G.input[1]; i.remote = true;
+    i.mx = num(d.m[0], -1, 1); i.mz = num(d.m[1], -1, 1); i.sprint = !!d.m[2];
+    if (!remote) remote = { s: d.s[0], c: d.c.slice() };
+    if (d.s[0] !== remote.s) { remote.s = d.s[0]; i.shoot = true; i.fresh = true; }
+    if (!d.s[1]) { i.held = num(d.s[2], 0, SHOT.max); if (i.fresh) i.letGo = true; else i.shoot = false; }
+    KEYS.forEach((k, j) => { if (d.c[j] !== remote.c[j]) { remote.c[j] = d.c[j]; i[k] = true; } });
+    N.again = d.ag;
+  }
+  // 한 메시지에 누름과 뗌이 같이 오면 누름을 먼저 한 스텝 적용한다
+  function afterStep() { const i = G.input[1]; if (i.fresh) { i.fresh = false; if (i.letGo) { i.letGo = false; i.shoot = false; } } }
+
+  /* ---------- 방장 → 손님: 장면 ---------- */
+  let log = [], evId = 0, evSeen = -1;
+  const D = ['done', 'hang', 'dur', 'dx', 'dz', 'from', 'to', 'len', 'fall', 'side', 'dist', 'land'];
+  const PK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'yaw', 't', 'hand', 'stam', 'dribble'], BK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'owner', 'shooter', 'pts', 'age'];
+  const GK = ['phase', 'next', 'cheer', 'clock', 'target', 'slow', 'time', 'wait'];
+  const val = v => (typeof v === 'number' ? r3(v) : v);
+  function record(e, d) { log.push([++evId, performance.now(), e, d]); while (log.length > 16 || (log.length && log[0][1] < performance.now() - 900)) log.shift(); }
+  function sendState(again) {
+    if (!due()) return;
+    send({
+      boot, ag: again, g: GK.map(k => val(G[k])), sc: G.score, b: BK.map(k => val(B[k])), bs: B.state, br: B.rim, bk: B.kind,
+      p: G.P.map(p => ({ v: PK.map(k => val(p[k])), a: p.act, d: Object.fromEntries(D.filter(k => p.d[k] !== undefined).map(k => [k, val(p.d[k])])), s: G.phase === 'over' || G.phase === 'done' ? p.stats : undefined })),
+      e: log.map(l => [l[0], l[2], l[3]]),
+    });
+  }
+  const flip = i => (i === 0 ? 1 : i === 1 ? 0 : i);
+  const smooth = o => (o.net = o.net || { x: o.x, y: o.y, z: o.z, ex: 0, ey: 0, ez: 0 });
+  const ACTS = ['shot', 'fake', 'layup', 'dunk', 'floater', 'cross', 'steal', 'block', 'stumble'];
+  // 손님 화면에서는 항상 내가 0번이 되도록 뒤집어 넣는다
+  function fromHost(m) {
+    if (!Array.isArray(m.p) || m.p.length !== 2 || !Array.isArray(m.b) || !Array.isArray(m.g)) return;
+    GK.forEach((k, i) => { if (typeof m.g[i] === typeof G[k]) G[k] = m.g[i]; });
+    G.next = flip(G.next); G.cheer = flip(G.cheer); G.score = [m.sc[1] | 0, m.sc[0] | 0];
+    const put = (o, keys, vals) => {
+      const s = smooth(o), ox = o.x, oy = o.y, oz = o.z;
+      keys.forEach((k, i) => { if (Number.isFinite(vals[i])) o[k] = vals[i]; });
+      s.x = o.x; s.y = o.y; s.z = o.z; s.vx = o.vx; s.vz = o.vz;
+      s.ex = ox - o.x; s.ey = oy - o.y; s.ez = oz - o.z;
+      if (Math.hypot(s.ex, s.ez) > 2.2) s.ex = s.ey = s.ez = 0;
+      o.x = s.x + s.ex; o.y = Math.max(0, s.y + s.ey); o.z = s.z + s.ez;
+    };
+    for (const i of [0, 1]) {
+      const p = G.P[i], w = m.p[1 - i]; put(p, PK, w.v);
+      p.act = ACTS.includes(w.a) ? w.a : null; p.d = w.d && typeof w.d === 'object' ? w.d : {};
+      if (w.s) for (const k in p.stats) p.stats[k] = w.s[k] | 0;
+    }
+    const held = B.state === 'held'; put(B, BK, m.b);
+    B.owner = flip(B.owner); B.shooter = flip(B.shooter); B.rim = !!m.br; B.kind = String(m.bk);
+    B.state = ['held', 'shot', 'loose', 'net'].includes(m.bs) ? m.bs : 'loose';
+    N.again = m.ag;
+    const ev = Array.isArray(m.e) ? m.e : [];
+    if (evSeen < 0) { evSeen = ev.length ? ev[ev.length - 1][0] : 0; cb.start && cb.start(); return; }
+    for (const [id, e, d] of ev) if (id > evSeen) {
+      evSeen = id; const x = { ...d };
+      if ('i' in x) x.i = flip(x.i); if ('to' in x) x.to = flip(x.to);
+      if (e === 'over') x.win = G.score[0] > G.score[1];
+      cb.event(e, x);
+    }
+  }
+  // 다음 장면이 올 때까지 이어서 움직이고, 내 선수는 입력에 바로 반응시킨다
+  function coast(dt, inp) {
+    if (silent() > 600) return;
+    if (G.slow > 0) { G.slow -= dt; dt *= 0.35; }
+    for (const p of G.P) {
+      const s = smooth(p); p.t += dt;
+      let { vx = 0, vz = 0 } = s;
+      if (Sim.has(p) && !p.act) p.dribble += dt * (Math.hypot(vx, vz) > 4.5 ? 2.5 : 2.05);
+      if (!(p.d.hang > 0)) { s.x += vx * dt; s.z += vz * dt; if (s.y > 0 && !((p.act === 'layup' || p.act === 'dunk') && !p.d.done)) { s.y = Math.max(0, s.y + p.vy * dt); p.vy -= 9.8 * dt; } }
+      let k = Math.exp(-11 * dt);
+      if (p.i === 0 && !p.act && G.phase === 'live') {
+        const sp = (inp.sprint && p.stam > 1 ? 6 : 4.2) * (Sim.has(p) ? 0.94 : 1), wx = inp.mx * sp, wz = inp.mz * sp;
+        s.ex += (wx - vx) * dt; s.ez += (wz - vz) * dt; p.vx = wx; p.vz = wz; k = Math.exp((Math.hypot(wx - vx, wz - vz) < 0.4 ? -8 : -4) * dt);
+      } else { p.vx = vx; p.vz = vz; }
+      s.ex *= k; s.ey *= k; s.ez *= k;
+      p.x = clamp(s.x + s.ex, -7.5, 7.5); p.y = Math.max(0, s.y + s.ey); p.z = clamp(s.z + s.ez, -1.9, 11.8);
+    }
+    const s = smooth(B);
+    if (B.state === 'held' && G.P[B.owner]) { Sim.placeHeld(G.P[B.owner]); }
+    else {
+      B.vy -= 9.8 * dt; s.x += B.vx * dt; s.y += B.vy * dt; s.z += B.vz * dt;
+      const k = Math.exp(-14 * dt); s.ex *= k; s.ey *= k; s.ez *= k;
+      B.x = s.x + s.ex; B.y = Math.max(0.12, s.y + s.ey); B.z = s.z + s.ez;
+    }
+  }
+  return Object.assign(N, { open, leave, silent, press, release, holdClock, meter, sendInput, sendState, record, afterStep, coast });
+})();
