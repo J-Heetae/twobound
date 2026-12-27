@@ -138,7 +138,7 @@
     ['레이업' + kb('K'), '골대로 파고들며 마무리'],
     ['덩크' + kb('L'), '골대 가까이에서 체력을 써서 내리꽂기'],
     ['플로터' + kb('I'), '블락을 넘기는 높은 포물선, 3m 안팎에서 정확해요'],
-    ['블락' + kb('Space'), '수비할 때 점프. 떠 있는 리바운드도 잡아요'],
+    ['블락' + kb('Space'), '상대가 슛할 때 버튼이 노랗게 커지면 누르기. 떠 있는 리바운드도 잡아요'],
     ['스틸' + kb('J'), '상대가 크로스오버할 때 노리기. 빗나가면 느려져요'],
     ['규칙', '3점 라인 안 1점, 밖 2점. 공을 놓치거나 뺏기거나 에어볼이면 상대 공격으로 시작'],
   ];
@@ -176,6 +176,7 @@
     set($('clock'), String(Math.ceil(G.clock))); $('clock').classList.toggle('low', G.clock < 4);
     const off = Sim.has(me) || (B.state === 'shot' && B.shooter === 0) || (G.phase !== 'live' && G.next === 0);
     set(btn.shoot.firstElementChild, off ? '슛' : '블락'); set(btn.cross.firstElementChild, off ? '크로스' : '스틸');
+    btn.shoot.classList.toggle('now', !Sim.has(me) && Sim.threat(me, G.P[1]) && Sim.dist(me, G.P[1]) < 3);
     for (const k of ['floater', 'layup', 'dunk']) { btn[k].hidden = !off; btn[k].classList.toggle('off', !Sim.canFinish(me, k)); }
     const mtT = Net.role === 'guest' ? Net.meter() : me.act === 'shot' && !me.d.done ? me.t : -1, m = mtT >= 0 && !$('hud').hidden;
     mt.hidden = !m;

@@ -101,7 +101,7 @@ const Sim = (() => {
     const o = other(p);
     if (p.act || airborne(p) || G.phase !== 'live') return;
     if (!has(p)) {
-      if (inp.jump) { p.vy = 3.95; start(p, 'block'); p.stam = Math.max(0, p.stam - 10); emit('jump', { i: p.i }); }
+      if (inp.jump) { p.vy = G.human[p.i] ? 4.3 : 3.95; start(p, 'block', lunge(p, o)); p.stam = Math.max(0, p.stam - 10); emit('jump', { i: p.i }); }
       else if (inp.steal && p.cool <= 0) { start(p, 'steal'); emit('reach', { i: p.i }); }
       return;
     }
@@ -178,16 +178,33 @@ const Sim = (() => {
     return true;
   }
 
+  // 사람이 슛 동작 중인 상대에게 블락을 뜨면 상대 쪽으로 몸을 날린다
+  const SHOTS = ['shot', 'layup', 'dunk', 'floater'];
+  const threat = (p, o) => B.state === 'held' ? has(o) && SHOTS.includes(o.act) : B.state === 'shot' && B.shooter === o.i && B.age < 0.25;
+  function lunge(p, o) {
+    const d = dist(p, o);
+    if (!G.human[p.i] || !threat(p, o) || d > 3) return { from: d };
+    // 레이업과 덩크는 도착할 자리로 뛴다
+    const drive = (o.act === 'layup' || o.act === 'dunk') && !o.d.done, tx = drive ? o.d.ex : o.x, tz = drive ? o.d.ez : o.z;
+    const n = hyp(tx - p.x, tz - p.z) || 1, sp = clamp((n - 0.55) / 0.3, 0, 5.5);
+    return { from: d, lx: (tx - p.x) / n * sp, lz: (tz - p.z) / n * sp };
+  }
+
+  // 사람의 블락은 판정이 넉넉하고, AI는 손이 공에 가까워야 한다
+  const BLOCK = { human: { side: 0.85, up: 0.75, late: 0.6, dunk: 0.2, low: 0.03 }, ai: { side: 0.48, up: 0.42, late: 0.45, dunk: 0.5, low: 0.12 } };
   function blockCheck(p) {
-    if (p.d.hit || p.y < 0.12) return;
+    const K = G.human[p.i] ? BLOCK.human : BLOCK.ai;
+    if (p.d.hit || p.y < K.low) return;
     const o = other(p);
     const inHand = has(o) && ['shot', 'layup', 'dunk', 'floater'].includes(o.act) && B.y > 1.9;
-    const flying = B.state === 'shot' && B.shooter === o.i && !B.rim && B.age < 0.45 && (B.vy > 0 || B.age < 0.2);
+    const flying = B.state === 'shot' && B.shooter === o.i && !B.rim && B.age < K.late && (B.vy > 0 || B.age < 0.2);
     if (!inHand && !flying) return;
     const hx = p.x + Math.sin(p.yaw) * 0.3, hz = p.z + Math.cos(p.yaw) * 0.3, hy = p.y + REACH;
-    if (hyp(B.x - hx, B.z - hz) > 0.48 || Math.abs(B.y - hy) > 0.42) return;
+    if (hyp(B.x - hx, B.z - hz) > K.side || Math.abs(B.y - hy) > K.up) return;
     p.d.hit = true;
-    if (o.act === 'dunk' && inHand && rnd() < 0.5) return;
+    if (o.act === 'dunk' && inHand && rnd() < K.dunk) return;
+    // 멀리서 뛸수록 놓칠 수 있다
+    if (G.human[p.i] && rnd() > clamp(1.12 - (p.d.from - 1) * 0.26, 0.4, 1)) return;
     if (inHand) o.stats.fga++;
     const a = Math.atan2(B.x, B.z) + (rnd() - 0.5) * 1.6;
     loose(Math.sin(a) * 4.2, 1.8, Math.cos(a) * 4.2, 0.3);
@@ -279,6 +296,7 @@ const Sim = (() => {
         break;
       case 'block':
         free = false; p.vx *= 1 - 1.5 * dt; p.vz *= 1 - 1.5 * dt;
+        if (p.d.lx !== undefined && p.t < 0.3) { p.vx = p.d.lx; p.vz = p.d.lz; }
         p.vx += wx * 5 * dt; p.vz += wz * 5 * dt;
         blockCheck(p);
         if (!airborne(p) && p.t > 0.2) { p.d.land = (p.d.land || 0) + dt; p.vx *= 0.9; p.vz *= 0.9; if (p.d.land > 0.13) p.act = null; }
@@ -550,5 +568,5 @@ const Sim = (() => {
     for (const p of G.P) if (G.human[p.i]) { const n = G.input[p.i]; n.jump = n.cross = n.layup = n.dunk = n.floater = n.steal = false; }
   }
 
-  return { G, B, step, placeHeld, reset, check, has, other, canFinish, airborne, hoopDist, beyondArc, heldLocal, SHOT, LEVELS, RIM_Y, RIM_R, BALL_R, BOUND, clamp, on: f => { emit = f; } };
+  return { G, B, step, threat, dist, placeHeld, reset, check, has, other, canFinish, airborne, hoopDist, beyondArc, heldLocal, SHOT, LEVELS, RIM_Y, RIM_R, BALL_R, BOUND, clamp, on: f => { emit = f; } };
 })();
