@@ -181,8 +181,8 @@ const Net = (() => {
   const due = () => { const t = performance.now(), gap = N.direct ? 30 : 66; if (t - sendAt < gap) return false; sendAt = t; return true; };
 
   /* ---------- 손님 → 방장: 입력 ---------- */
-  const KEYS = ['jump', 'cross', 'layup', 'dunk', 'steal'];
-  const R = { kind: 'shot', shoot: 0, hold: false, held: 0, t: 0, saw: false, c: [0, 0, 0, 0, 0] }; // 손님 쪽 버튼 상태
+  const KEYS = ['jump', 'cross', 'layup', 'dunk', 'steal', 'push', 'hold'];
+  const R = { kind: 'shot', shoot: 0, hold: false, held: 0, t: 0, saw: false, c: [0, 0, 0, 0, 0, 0, 0] }; // 손님 쪽 버튼 상태
   let remote = null; // 방장이 마지막으로 처리한 손님의 누름 횟수
   function press(k) {
     if (k !== 'shoot' && k !== 'floater') { R.c[KEYS.indexOf(k)]++; return; }
@@ -200,13 +200,13 @@ const Net = (() => {
   }
   const meter = () => (R.hold && R.t > 0 && (R.saw || R.t < 0.6) ? R.t : -1);
   function sendInput(inp, again) {
-    if (due()) send({ boot, m: [r3(inp.mx), r3(inp.mz), inp.sprint ? 1 : 0], s: [R.shoot, R.hold ? 1 : 0, r3(R.held), R.kind === 'shot' ? 0 : 1], c: R.c, ag: again });
+    if (due()) send({ boot, m: [r3(inp.mx), r3(inp.mz), inp.sprint ? 1 : 0, inp.box ? 1 : 0], s: [R.shoot, R.hold ? 1 : 0, r3(R.held), R.kind === 'shot' ? 0 : 1], c: R.c, ag: again });
   }
   const num = (v, a, b) => (Number.isFinite(v) ? clamp(v, a, b) : 0);
   function fromGuest(d) {
     if (!Array.isArray(d.m) || !Array.isArray(d.s) || !Array.isArray(d.c)) return;
     const i = G.input[1]; i.remote = true;
-    i.mx = num(d.m[0], -1, 1); i.mz = num(d.m[1], -1, 1); i.sprint = !!d.m[2];
+    i.mx = num(d.m[0], -1, 1); i.mz = num(d.m[1], -1, 1); i.sprint = !!d.m[2]; i.box = !!d.m[3];
     if (!remote) remote = { s: d.s[0], c: d.c.slice() };
     if (d.s[0] !== remote.s) { remote.s = d.s[0]; if (d.s[3]) i.floater = i.fhold = true; else i.shoot = true; i.fresh = true; }
     if (!d.s[1]) { i.held = num(d.s[2], 0, SHOT.max); if (i.fresh) i.letGo = true; else i.shoot = i.fhold = false; }
@@ -219,7 +219,7 @@ const Net = (() => {
   /* ---------- 방장 → 손님: 장면 ---------- */
   let log = [], evId = 0, evSeen = -1;
   const D = ['done', 'hang', 'dur', 'dx', 'dz', 'from', 'to', 'len', 'fall', 'side', 'dist', 'land', 'v', 'sd', 'clutch'];
-  const PK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'yaw', 't', 'hand', 'stam', 'dribble'], BK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'owner', 'shooter', 'pts', 'age'];
+  const PK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'yaw', 't', 'hand', 'stam', 'dribble', 'box', 'held'], BK = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'owner', 'shooter', 'pts', 'age'];
   const GK = ['phase', 'next', 'cheer', 'clock', 'target', 'slow', 'time', 'wait'];
   const val = v => (typeof v === 'number' ? r3(v) : v);
   function record(e, d) { log.push([++evId, performance.now(), e, d]); while (log.length > 16 || (log.length && log[0][1] < performance.now() - 900)) log.shift(); }
@@ -233,7 +233,7 @@ const Net = (() => {
   }
   const flip = i => (i === 0 ? 1 : i === 1 ? 0 : i);
   const smooth = o => (o.net = o.net || { x: o.x, y: o.y, z: o.z, ex: 0, ey: 0, ez: 0 });
-  const ACTS = ['shot', 'fake', 'layup', 'dunk', 'floater', 'cross', 'steal', 'block', 'stumble', 'stepback', 'spin'];
+  const ACTS = ['shot', 'fake', 'layup', 'dunk', 'floater', 'cross', 'steal', 'block', 'stumble', 'stepback', 'spin', 'push', 'hold'];
   // 손님 화면에서는 항상 내가 0번이 되도록 뒤집어 넣는다
   function fromHost(m) {
     if (!Array.isArray(m.p) || m.p.length !== 2 || !Array.isArray(m.b) || !Array.isArray(m.g)) return;
@@ -272,11 +272,11 @@ const Net = (() => {
     for (const p of G.P) {
       const s = smooth(p); p.t += dt;
       let { vx = 0, vz = 0 } = s;
-      if (Sim.has(p) && !p.act) p.dribble += dt * (Math.hypot(vx, vz) > 4.5 ? 2.5 : 2.05);
+      if (Sim.has(p) && (!p.act || p.act === 'stumble')) p.dribble += dt * (Math.hypot(vx, vz) > 4.5 ? 2.5 : 2.05);
       if (!(p.d.hang > 0)) { s.x += vx * dt; s.z += vz * dt; if (s.y > 0 && !((p.act === 'layup' || p.act === 'dunk') && !p.d.done)) { s.y = Math.max(0, s.y + p.vy * dt); p.vy -= 9.8 * dt; } }
       let k = Math.exp(-11 * dt);
       if (p.i === 0 && !p.act && G.phase === 'live') {
-        const sp = (inp.sprint && p.stam > 1 ? 6 : 4.2) * (Sim.has(p) ? 0.94 : 1), wx = inp.mx * sp, wz = inp.mz * sp;
+        const sp = (inp.sprint && p.stam > 1 ? 6 : 4.2) * (Sim.has(p) ? 0.94 : 1) * (p.held > 0 ? 0.35 : 1) * (p.box ? 0.5 : 1), wx = inp.mx * sp, wz = inp.mz * sp;
         s.ex += (wx - vx) * dt; s.ez += (wz - vz) * dt; p.vx = wx; p.vz = wz; k = Math.exp((Math.hypot(wx - vx, wz - vz) < 0.4 ? -8 : -4) * dt);
       } else { p.vx = vx; p.vz = vz; }
       s.ex *= k; s.ey *= k; s.ez *= k;

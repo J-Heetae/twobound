@@ -219,6 +219,9 @@ const View = (() => {
     if (act === 'fake') { crouch = 0.1; fz = 0; }
     if (act === 'cross') { crouch = 0.27; fz = 0.24; fx = -(p.d.dx * c) + p.d.dz * s; fx *= 0.22; }
     if (act === 'steal') { crouch = 0.24; fz = 0.42; }
+    if (p.box) { crouch = 0.3; fz = -0.12; }
+    if (act === 'push') { crouch = 0.18; fz = 0.34; }
+    if (act === 'hold') { crouch = 0.2; fz = 0.2; }
     if (act === 'block') { crouch = air ? 0 : 0.2; fz = p.d.v === 'chase' && air ? 0.22 : 0.02; }
     if (['layup', 'dunk', 'floater'].includes(act)) { crouch = air ? 0.02 : 0.14; fz = act === 'dunk' ? 0.06 : 0.1; if (p.d.v === 'hook') fx = p.hand * -0.16; if (p.d.v === 'euro' && !air) { crouch = 0.24; fx = p.d.sd * (p.t / p.d.dur < 0.34 ? -0.24 : 0.24); } }
     if (act === 'stumble') { crouch = p.d.fall ? 0.62 * Math.min(1, p.t * 4) * (p.t > p.d.len - 0.3 ? (p.d.len - p.t) / 0.3 : 1) : 0.24; fz = p.d.fall ? -0.25 : -0.12; fx = p.d.side * 0.25; }
@@ -256,6 +259,9 @@ const View = (() => {
       } else if (act === 'dunk') { if (p.d.hang > 0) { x = a.s === p.hand ? 0 : a.s * 0.3; y = a.s === p.hand ? RIM_Y - p.y : 1.3; z = a.s === p.hand ? 0.32 : 0.25; q = 40; } }
       else if (act === 'block') { x = a.s * (a.s > 0 ? 0.12 : 0.3); y = a.s > 0 ? 2.3 : 1.9; z = 0.3; q = 24; pole.set(-a.s, 0, 0.5); }
       else if (act === 'steal') { const k = Math.sin(Math.min(1, p.t / 0.32) * 3.14); if (a.s > 0) { x = 0.1; y = 0.85; z = 0.35 + 0.5 * k; q = 30; } }
+      else if (act === 'push') { const k = Math.sin(Math.min(1, p.t / 0.3) * 3.14); x = a.s * 0.17; y = 1.12; z = 0.28 + 0.42 * k; q = 34; }
+      else if (act === 'hold') { x = a.s > 0 ? 0.08 : -0.3; y = a.s > 0 ? 1 : 1.1; z = a.s > 0 ? 0.62 : 0.25; q = 30; }
+      else if (p.box) { x = a.s * 0.66; y = 1.0; z = -0.08; pole.set(-a.s, 0.2, 0.3); }
       else if (act === 'stumble') { x = a.s * 0.65; y = 1.3 - r.crouch + 0.2 * Math.sin(p.t * 22 + a.s); z = -0.1; }
       else if (cheer) { x = a.s * 0.35; y = 1.95 + 0.1 * Math.sin(G.time * 14); z = 0.1; }
       else if (B.state !== 'held' && G.phase === 'live' && Math.hypot(B.x - p.x, B.z - p.z) < 1.4) { x = a.s * 0.18; y = clamp(B.y - p.y, 0.7, 2.1); z = 0.45; }
@@ -267,7 +273,7 @@ const View = (() => {
     // 다리
     for (const l of r.legs) {
       const ph = r.phase + (l.s > 0 ? 0 : Math.PI), k = Math.min(1, r.sp / 1.2), st = Math.min(0.42, 0.1 + r.sp * 0.065) * k, dir = r.sp > 0.25 ? 1 / (sp || 1) : 0;
-      let x = l.s * (defend ? 0.27 : 0.15 + r.crouch * 0.4), y = Math.max(0, Math.cos(ph)) * (0.1 + r.sp * 0.03) * k, z = 0;
+      let x = l.s * (p.box ? 0.33 : defend ? 0.27 : 0.15 + r.crouch * 0.4), y = Math.max(0, Math.cos(ph)) * (0.1 + r.sp * 0.03) * k, z = 0;
       x += Math.sin(ph) * st * lx * dir * (defend ? 0.7 : 1); z += Math.sin(ph) * st * lz * dir;
       if (act === 'shot' || act === 'fake') { x = l.s * 0.17; y = air ? -0.06 : 0; z = l.s > 0 ? 0.06 : -0.04; if (p.d.v === 'fade' && air) { z = l.s > 0 ? 0.42 : 0.12; y = l.s > 0 ? 0.2 : 0; } }
       else if (act === 'stepback') { x = l.s * 0.24; z = l.s === p.hand ? -0.28 : 0.3; y = l.s === p.hand ? 0 : 0.07; }

@@ -7,9 +7,9 @@ const Sim = (() => {
   const SHOT = { gather: 0.16, ideal: 0.52, max: 0.8, perfect: 0.035, good: 0.09 };
   const FLOAT = { gather: 0.12, ideal: 0.36, max: 0.58, perfect: 0.04, good: 0.09 };
   const LEVELS = [
-    { name: '쉬움', speed: 0.88, lag: 4.5, block: 0.32, delay: 0.3, bite: 0.7, steal: 0.12, crossSteal: 0.08, timing: 0.1, settle: 0.6 },
-    { name: '보통', speed: 0.96, lag: 7, block: 0.55, delay: 0.21, bite: 0.5, steal: 0.28, crossSteal: 0.2, timing: 0.065, settle: 0.35 },
-    { name: '어려움', speed: 1.02, lag: 11, block: 0.8, delay: 0.14, bite: 0.3, steal: 0.5, crossSteal: 0.35, timing: 0.035, settle: 0.12 },
+    { name: '쉬움', speed: 0.88, lag: 4.5, block: 0.32, delay: 0.3, bite: 0.7, steal: 0.12, crossSteal: 0.08, timing: 0.1, settle: 0.6, reb: 0.6, grab: 0.5, crash: 0.75, box: 0.1, rough: 0.12 },
+    { name: '보통', speed: 0.96, lag: 7, block: 0.55, delay: 0.21, bite: 0.5, steal: 0.28, crossSteal: 0.2, timing: 0.065, settle: 0.35, reb: 0.42, grab: 0.55, crash: 0.85, box: 0.3, rough: 0.3 },
+    { name: '어려움', speed: 1.02, lag: 11, block: 0.8, delay: 0.14, bite: 0.3, steal: 0.5, crossSteal: 0.35, timing: 0.035, settle: 0.12, reb: 0.24, grab: 0.62, crash: 1, box: 0.6, rough: 0.5 },
   ];
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -21,9 +21,9 @@ const Sim = (() => {
   const beyondArc = p => Math.abs(p.x) > CORNER || hoopDist(p) > ARC;
 
   let emit = () => {};
-  const newInput = () => ({ mx: 0, mz: 0, sprint: false, shoot: false, jump: false, cross: false, layup: false, dunk: false, floater: false, fhold: false, steal: false });
-  const newStats = () => ({ fgm: 0, fga: 0, two: 0, dunk: 0, reb: 0, stl: 0, blk: 0, ankle: 0 });
-  const newPlayer = i => ({ i, x: 0, y: 0, z: 6, vx: 0, vy: 0, vz: 0, yaw: Math.PI, act: null, t: 0, d: {}, hand: 1, stam: 100, cool: 0, dribble: 0, ai: { seen: null, tm: 0, side: 1, plan: 'drive', reactTo: null }, stats: newStats() });
+  const newInput = () => ({ mx: 0, mz: 0, sprint: false, shoot: false, jump: false, cross: false, layup: false, dunk: false, floater: false, fhold: false, steal: false, push: false, hold: false, box: false });
+  const newStats = () => ({ fgm: 0, fga: 0, two: 0, dunk: 0, reb: 0, stl: 0, blk: 0, ankle: 0, foul: 0 });
+  const newPlayer = i => ({ i, x: 0, y: 0, z: 6, vx: 0, vy: 0, vz: 0, yaw: Math.PI, act: null, t: 0, d: {}, hand: 1, stam: 100, cool: 0, box: 0, held: 0, heat: 0, dribble: 0, ai: { seen: null, tm: 0, side: 1, plan: 'drive', reactTo: null }, stats: newStats() });
 
   const G = {
     mode: 'demo', phase: 'check', wait: 0, target: 11, level: 1, score: [0, 0], last: 0, next: 0, cheer: -1, clock: CLOCK, slow: 0, time: 0,
@@ -40,14 +40,14 @@ const Sim = (() => {
     Object.assign(G, { score: [0, 0], target: opt.target || 11, level: opt.level ?? 1, time: 0, slow: 0 });
     G.human = [mode === 'play', !!opt.friend];
     G.input = [newInput(), newInput()];
-    G.P.forEach(p => { p.stats = newStats(); });
+    G.P.forEach(p => { p.stats = newStats(); p.heat = 0; });
     check(rnd() < 0.5 ? 0 : 1);
   }
 
   // 공격권을 받은 선수를 탑에 세우고 다시 시작
   function check(i) {
     const o = G.P[i], d = G.P[1 - i];
-    for (const p of G.P) Object.assign(p, { y: 0, vx: 0, vy: 0, vz: 0, act: null, t: 0, d: {}, stam: 100, cool: 0 });
+    for (const p of G.P) Object.assign(p, { y: 0, vx: 0, vy: 0, vz: 0, act: null, t: 0, d: {}, stam: 100, cool: 0, box: 0, held: 0 });
     Object.assign(o, { x: 0, z: 8, yaw: Math.PI, hand: 1 });
     Object.assign(d, { x: 0, z: 5.9, yaw: 0 });
     for (const p of G.P) p.ai = { seen: { x: other(p).x, z: other(p).z }, tm: 0.5, side: rnd() < 0.5 ? -1 : 1, plan: 'hold', reactTo: null };
@@ -61,6 +61,7 @@ const Sim = (() => {
 
   function contest(p) {
     const o = other(p), d = dist(p, o);
+    if (p.d.bump) return 1.2; // 슛하다 밀리거나 잡혔다
     if (o.act === 'stumble') return 0;
     let c = clamp((2 - d) / 1.3, 0, 1);
     const hd = hoopDist(p) || 1, front = ((o.x - p.x) * -p.x + (o.z - p.z) * -p.z) / (hd * (d || 1));
@@ -110,8 +111,9 @@ const Sim = (() => {
     }
     if (p.act || airborne(p) || G.phase !== 'live') return;
     if (!has(p)) {
-      if (inp.jump) { p.vy = G.human[p.i] ? 4.3 : 3.95; start(p, 'block', lunge(p, o)); if (p.d.v === 'chase') emit('move', { i: p.i, v: 'chase' }); p.stam = Math.max(0, p.stam - 10); emit('jump', { i: p.i }); }
+      if (inp.jump && p.held <= 0) { p.vy = G.human[p.i] ? 4.3 : 3.95; start(p, 'block', lunge(p, o)); if (p.d.v === 'chase') emit('move', { i: p.i, v: 'chase' }); p.stam = Math.max(0, p.stam - 10); emit('jump', { i: p.i }); }
       else if (inp.steal && p.cool <= 0) { start(p, 'steal'); emit('reach', { i: p.i }); }
+      else if ((inp.push || inp.hold) && p.cool <= 0) { start(p, inp.push ? 'push' : 'hold'); p.stam = Math.max(0, p.stam - 15); emit('reach', { i: p.i }); }
       return;
     }
     if (inp.cross && p.cool <= 0) return crossover(p, inp);
@@ -230,6 +232,28 @@ const Sim = (() => {
     return true;
   }
 
+  // 길거리 반칙: 밀치기와 옷 잡기. 대개 그냥 넘어가지만 자주 쓸수록 파울이 불릴 확률이 오른다
+  function rough(p) {
+    const o = other(p), push = p.act === 'push', d = dist(p, o) || 0.01;
+    if (G.phase !== 'live' || d > 1.35 || Math.abs(o.y - p.y) > 0.9) return;
+    const shooting = threat(p, o);
+    const call = (push ? 0.15 : 0.1) + 0.2 * p.heat + (shooting ? 0.45 : 0) + (push && o.box ? 0.15 : 0);
+    p.heat = Math.min(3, p.heat + 1);
+    if (rnd() < call) {
+      p.stats.foul++;
+      emit('foul', { i: p.i, shooting });
+      if (shooting) return score(o.i, 1, 'foul', false);
+      return turnover(o.i, 'foul');
+    }
+    emit('rough', { i: p.i, v: p.act });
+    if (shooting) { o.d.bump = 1; return; }
+    if (push) {
+      const k = (o.box ? 2.4 : 4.4) / d;
+      if (!o.act || !SHOTS.includes(o.act)) start(o, 'stumble', { len: o.box ? 0.22 : 0.45, side: 1 });
+      o.vx = (o.x - p.x) * k; o.vz = (o.z - p.z) * k;
+    } else { o.held = 0.75; o.vx *= 0.25; o.vz *= 0.25; }
+  }
+
   // 사람이 슛 동작 중인 상대에게 블락을 뜨면 상대 쪽으로 몸을 날린다
   const SHOTS = ['shot', 'layup', 'dunk', 'floater'];
   const threat = (p, o) => B.state === 'held' ? has(o) && SHOTS.includes(o.act) : B.state === 'shot' && B.shooter === o.i && B.age < 0.25;
@@ -281,17 +305,24 @@ const Sim = (() => {
 
   function updatePlayer(p, inp, dt) {
     const o = other(p);
-    p.cool -= dt;
+    p.cool -= dt; p.held = Math.max(0, p.held - dt); p.heat = Math.max(0, p.heat - 0.1 * dt);
+    p.box = +(!!inp.box && !p.act && !airborne(p) && G.phase === 'live' && !has(p) && (B.state !== 'held' || SHOTS.includes(o.act)));
     tryAct(p, inp);
     p.t += dt;
     let wx = inp.mx, wz = inp.mz;
     const m = hyp(wx, wz);
     if (m > 1) { wx /= m; wz /= m; }
     if (G.phase !== 'live') wx = wz = 0;
+    if (p.box && m < 0.2 && dist(p, o) < 2.2 && hoopDist(p) < hoopDist(o)) { // 스틱을 놓으면 상대와 골대 사이를 알아서 지킨다
+      const h = hoopDist(o) || 1, k = Math.max(0, h - 0.9) / h;
+      wx = clamp((o.x * k - p.x) * 4, -1, 1); wz = clamp((o.z * k - p.z) * 4, -1, 1);
+    }
     const sprint = inp.sprint && p.stam > 1 && m > 0.3;
     p.stam = clamp(p.stam + (sprint ? -15 : 13) * dt, 0, 100);
     let sp = (sprint ? 6 : 4.2) * (has(p) ? 0.94 : 1);
     if (!G.human[p.i]) sp *= G.mode === 'demo' ? 1 : LEVELS[G.level].speed;
+    if (p.held > 0) sp *= 0.35;
+    if (p.box) sp *= 0.5;
     let acc = 11, free = true;
 
     switch (p.act) {
@@ -392,6 +423,11 @@ const Sim = (() => {
         blockCheck(p);
         if (!airborne(p) && p.t > 0.2) { p.d.land = (p.d.land || 0) + dt; p.vx *= 0.9; p.vz *= 0.9; if (p.d.land > 0.13) p.act = null; }
         break;
+      case 'push': case 'hold':
+        sp *= 0.5;
+        if (p.t > 0.09 && !p.d.tried) { p.d.tried = true; rough(p); }
+        if (p.t > (p.act === 'push' ? 0.34 : 0.45)) { p.act = null; p.cool = 0.6; }
+        break;
       case 'stumble':
         free = false; p.vx *= 1 - 4 * dt; p.vz *= 1 - 4 * dt;
         if (p.t > p.d.len) p.act = null;
@@ -415,13 +451,14 @@ const Sim = (() => {
     if (has(p)) {
       want = toHoop;
       if (!p.act && v > 1.2) want = toHoop + clamp(angDiff(Math.atan2(p.vx, p.vz), toHoop), -1.15, 1.15) * 0.8;
-    } else if (B.state === 'held') want = Math.atan2(o.x - p.x, o.z - p.z);
+    } else if (p.box) want = Math.atan2(p.x - o.x, p.z - o.z); // 등으로 막는다
+    else if (B.state === 'held') want = Math.atan2(o.x - p.x, o.z - p.z);
     else want = p.act === 'shot' || p.act === 'floater' || p.act === 'layup' ? toHoop : Math.atan2(B.x - p.x, B.z - p.z);
     if (p.act !== 'stumble' && !(p.act === 'dunk' && p.d.done)) p.yaw += angDiff(want, p.yaw) * Math.min(1, 12 * dt);
 
     if (has(p)) {
       const before = p.dribble;
-      if (!p.act) p.dribble += dt * (v > 4.5 ? 2.5 : 2.05);
+      if (!p.act || p.act === 'stumble') p.dribble += dt * (v > 4.5 ? 2.5 : 2.05);
       if (Math.floor(before + 0.5) !== Math.floor(p.dribble + 0.5)) emit('bounce', { v: 3 });
       placeHeld(p);
     }
@@ -512,10 +549,10 @@ const Sim = (() => {
     if (B.z > BOUND.z1) { B.z = BOUND.z1; B.vz = -Math.abs(B.vz) * 0.55; }
 
     if (G.phase !== 'live' || B.state !== 'loose' || B.grace > 0) return;
-    let best = null, bd = 0.66;
+    let best = null, bd = 1;
     for (const p of G.P) {
       if (p.act === 'stumble' || (p.act && p.act !== 'block' && p.act !== 'steal')) continue;
-      const d = hyp(B.x - p.x, B.z - p.z);
+      const d = hyp(B.x - p.x, B.z - p.z) / ((G.human[p.i] ? 0.8 : LEVELS[G.level].grab) + (p.box ? 0.15 : 0));
       if (d < bd && B.y < p.y + REACH + 0.1) { bd = d; best = p; }
     }
     if (best) grab(best);
@@ -540,7 +577,7 @@ const Sim = (() => {
 
   function score(i, pts, kind, swish) {
     const s = G.P[i].stats;
-    G.score[i] += pts; s.fgm++;
+    G.score[i] += pts; if (kind !== 'foul') s.fgm++;
     if (pts === 2) s.two++;
     if (kind === 'dunk') s.dunk++;
     const win = G.score[i] >= G.target;
@@ -549,13 +586,14 @@ const Sim = (() => {
   }
 
   function separate() {
-    const [a, b] = G.P, dx = b.x - a.x, dz = b.z - a.z, d = hyp(dx, dz) || 0.01, R = 0.72;
+    const [a, b] = G.P, dx = b.x - a.x, dz = b.z - a.z, d = hyp(dx, dz) || 0.01, R = a.box || b.box ? 0.92 : 0.72;
     if (d >= R || Math.abs(a.y - b.y) > 0.9 || a.d.v === 'chase' || b.d.v === 'chase') return;
     const push = R - d, nx = dx / d, nz = dz / d;
-    const w = p => (['layup', 'dunk', 'spin'].includes(p.act) ? 0 : p.act === 'stumble' ? 1 : has(p) ? 0.65 : 0.4);
+    const w = p => (['layup', 'dunk', 'spin'].includes(p.act) ? 0 : p.act === 'stumble' ? 1 : p.box ? 0.05 : has(p) ? 0.65 : 0.4);
     const wa = w(a), wb = w(b), sum = wa + wb || 1;
     a.x -= nx * push * wa / sum; a.z -= nz * push * wa / sum;
     b.x += nx * push * wb / sum; b.z += nz * push * wb / sum;
+    for (const p of G.P) if (other(p).box && !p.box) { p.vx *= 0.94; p.vz *= 0.94; } // 등에 막히면 속도가 죽는다
   }
 
   /* ---------- AI: 사람과 똑같은 입력만 만든다 ---------- */
@@ -572,14 +610,21 @@ const Sim = (() => {
     const lk = Math.min(1, L.lag * dt);
     A.seen.x += (o.x - A.seen.x) * lk; A.seen.z += (o.z - A.seen.z) * lk;
 
+    if (B.state !== 'loose') A.rb = L.reb * (0.7 + 0.6 * rnd());
+    if (B.state === 'held') A.boxer = rnd() < L.box;
     if (!has(p) && B.state !== 'held') {
+      const near = gap < 1.2 && !o.act && p.stam > 30;
+      if (near && !p.box && rnd() < L.rough * (o.box ? 5 : 1) * dt) inp[rnd() < 0.6 ? 'push' : 'hold'] = true;
       if (B.state === 'shot') {
+        inp.box = A.boxer && gap < 1.7 && d < hoopDist(o);
         if (B.shooter !== p.i) react(p, o, inp, L, dt, gap);
         const s = Math.sign(B.x) || 1;
         return go(clamp(B.x, -1, 1) * 0.7 + s * 0.3, 1.5, false, 0.3);
       }
+      if ((A.rb -= dt) > 0) return;
       const T = 0.28;
-      go(clamp(B.x + B.vx * T, -7.4, 7.4), clamp(B.z + B.vz * T, -1.9, 11.8), true, 0.05);
+      go(clamp(B.x + B.vx * T, -7.4, 7.4), clamp(B.z + B.vz * T, -1.9, 11.8), L.crash > 0.8, 0.05);
+      inp.mx *= L.crash; inp.mz *= L.crash;
       if (hyp(B.x - p.x, B.z - p.z) < 0.8 && B.y > 2.4 && B.y < 3.1 && B.vy < 0 && rnd() < 6 * dt) inp.jump = true;
       return;
     }
@@ -590,6 +635,7 @@ const Sim = (() => {
       const k = Math.max(0.15, od - g) / od, tx = A.seen.x * k, tz = A.seen.z * k;
       go(tx, tz, hyp(tx - p.x, tz - p.z) > 0.9 && p.stam > 15);
       if (gap < 1.5 && !o.act && rnd() < L.steal * dt) inp.steal = true;
+      else if (gap < 1.2 && !o.act && hyp(o.vx, o.vz) > 3.5 && p.stam > 30 && rnd() < L.rough * 0.6 * dt) inp.hold = true;
       return;
     }
 
@@ -678,7 +724,7 @@ const Sim = (() => {
       }
     }
     // 한 번 누름 입력은 한 스텝만 유효
-    for (const p of G.P) if (G.human[p.i]) { const n = G.input[p.i]; n.jump = n.cross = n.layup = n.dunk = n.floater = n.steal = false; }
+    for (const p of G.P) if (G.human[p.i]) { const n = G.input[p.i]; n.jump = n.cross = n.layup = n.dunk = n.floater = n.steal = n.push = n.hold = false; }
   }
 
   return { G, B, step, canBlock, FLOAT, turn, threat, dist, placeHeld, reset, check, has, other, canFinish, airborne, hoopDist, beyondArc, heldLocal, SHOT, LEVELS, RIM_Y, RIM_R, BALL_R, BOUND, clamp, on: f => { emit = f; } };

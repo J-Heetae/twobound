@@ -26,11 +26,11 @@
   const toast = s => { const t = $('toast'); t.textContent = s; t.classList.remove('on'); void t.offsetWidth; t.classList.add('on'); };
 
   const mine = i => i === 0;
-  const NAMES = { fade: '페이드어웨이', euro: '유로스텝', stepback: '스텝백', spin: '스핀무브', hook: '훅슛', reverse: '리버스 레이업', clutch: '더블 클러치', chase: '체이스다운', windmill: '윈드밀 덩크', turn: '360 덩크', layup: '레이업', floater: '플로터' };
+  const NAMES = { fade: '페이드어웨이', euro: '유로스텝', stepback: '스텝백', spin: '스핀무브', hook: '훅슛', reverse: '리버스 레이업', clutch: '더블 클러치', chase: '체이스다운', windmill: '윈드밀 덩크', foul: '자유투', turn: '360 덩크', layup: '레이업', floater: '플로터' };
   Sim.on((e, d) => { if (Net.role === 'host') Net.record(e, d); onEvent(e, d); });
   function onEvent(e, d) {
     const play = G.mode === 'play';
-    if (e === 'net' || e === 'score') { View.net(); if (play) hiss(5200, 0.8, 0.28, 0.35); }
+    if (e === 'net' || (e === 'score' && d.kind !== 'foul')) { View.net(); if (play) hiss(5200, 0.8, 0.28, 0.35); }
     if (e === 'clank') View.rim(Math.min(0.5, d.v * 0.07));
     if (e === 'slam') { View.rim(1); View.kick(0.4); }
     if (!play) return;
@@ -45,11 +45,14 @@
       case 'steal': hiss(1800, 2, 0.08, 0.4); toast('스틸!'); break;
       case 'ankle': toast(d.fall ? '앵클 브레이크!' : '제쳤다!'); break;
       case 'move': if (NAMES[d.v]) note(mine(d.i) ? NAMES[d.v] : `${opp}의 ${NAMES[d.v]}`, 900); break;
+      case 'rough': tone(140, 70, 0.1, 0.35); hiss(700, 1, 0.1, 0.3); View.kick(0.12); note(d.v === 'push' ? (mine(d.i) ? '밀쳤어요. 심판은 못 봤네요' : `${opp}가 밀쳤어요`) : mine(d.i) ? '옷을 잡았어요. 상대가 느려져요' : `${opp}가 옷을 잡았어요`, 900); break;
+      case 'foul': tone(2300, 2250, 0.4, 0.12, 'square'); toast('파울!'); break;
       case 'fake': if (mine(d.i)) note('펌프 페이크. 슛은 버튼을 길게 눌렀다 떼세요'); break;
       case 'timing': if (mine(d.i)) note({ perfect: '완벽한 타이밍', good: '좋은 타이밍', early: '조금 일찍 뗐어요', late: '조금 늦게 뗐어요' }[d.grade] + (d.contest > 0.45 ? ', 수비가 붙었어요' : '')); break;
       case 'deny': if (mine(d.i)) note({ far: '골대에 더 가까이 가야 해요', tired: '체력이 부족해요' }[d.why]); break;
       case 'grab': if (!d.changed && d.rebound) note(mine(d.i) ? '공격 리바운드! 계속 공격하세요' : `${opp}가 리바운드를 잡았어요`); break;
       case 'turnover':
+        if (d.why === 'foul') { note(mine(d.to) ? `${opp}의 파울. 내 공격으로 시작` : `내 파울. ${opp} 공격으로 시작`); break; }
         if (d.why === 'air') { toast('에어볼!'); buzz(); }
         note(mine(d.to) ? '공격권을 가져왔어요. 내 공격으로 시작' : `공격권을 내줬어요. ${opp} 공격으로 시작`); break;
       case 'check': note(mine(d.i) ? '내 공격' : `${opp} 공격, 막으세요`); break;
@@ -65,20 +68,24 @@
 
   /* ---------- 키보드 ---------- */
   const down = new Set();
+  const DEF = { floater: 'push', dunk: 'hold' }; // 공이 없을 때 같은 자리 버튼이 하는 일
   const ACT = { Space: 'shoot', KeyJ: 'cross', KeyZ: 'cross', KeyK: 'layup', KeyX: 'layup', KeyL: 'dunk', KeyC: 'dunk', KeyI: 'floater', KeyV: 'floater' };
   const MOVE = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight'];
   function press(k) {
     const off = Sim.has(me);
+    if (!off && k === 'layup') inp.box = true;
     if (Net.role === 'guest') {
+      if (!off && DEF[k]) Net.press(DEF[k]);
       if (off || k === 'shoot' || k === 'cross') Net.press(off ? k : k === 'shoot' ? 'jump' : 'steal');
       return document.querySelector(`#act [data-k=${k}]`).classList.add('down');
     }
     if (k === 'shoot') { if (off) inp.shoot = true; else inp.jump = true; }
     else if (k === 'cross') { if (off) inp.cross = true; else inp.steal = true; }
     else if (off) { inp[k] = true; if (k === 'floater') inp.fhold = true; }
+    else if (DEF[k]) inp[DEF[k]] = true;
     document.querySelector(`#act [data-k=${k}]`).classList.add('down');
   }
-  function release(k) { if (k === 'shoot' || k === 'floater') { inp.shoot = inp.fhold = false; Net.release(); } document.querySelector(`#act [data-k=${k}]`).classList.remove('down'); }
+  function release(k) { if (k === 'layup') inp.box = false; if (k === 'shoot' || k === 'floater') { inp.shoot = inp.fhold = false; Net.release(); } document.querySelector(`#act [data-k=${k}]`).classList.remove('down'); }
   addEventListener('keydown', e => {
     if (e.code === 'Escape' || e.code === 'KeyP') { if (!e.repeat) { if (G.mode === 'play') pause(); else if (G.mode === 'pause') resume(); } return; }
     if (G.mode !== 'play') return;
@@ -112,7 +119,7 @@
   }
   addEventListener('contextmenu', e => e.preventDefault());
   addEventListener('touchmove', e => { if (!e.target.closest('.sheet')) e.preventDefault(); }, { passive: false });
-  function clearInput() { down.clear(); dropStick(); inp.mx = inp.mz = 0; inp.sprint = inp.shoot = inp.fhold = false; Net.release(); document.querySelectorAll('#act .down').forEach(b => b.classList.remove('down')); }
+  function clearInput() { down.clear(); dropStick(); inp.mx = inp.mz = 0; inp.sprint = inp.shoot = inp.fhold = inp.box = false; Net.release(); document.querySelectorAll('#act .down').forEach(b => b.classList.remove('down')); }
 
   function readMove() {
     let x = 0, z = 0, run = false;
@@ -145,6 +152,10 @@
     ['규칙', '3점 라인 안 1점, 밖 2점. 공을 놓치거나 뺏기거나 에어볼이면 상대 공격으로 시작'],
   ];
   const MORE = [
+    ['박스아웃' + kb('K'), '슛이 올라가면 상대와 골대 사이에서 꾹 누르기. 등으로 막고 공도 더 멀리서 잡아요'],
+    ['밀치기' + kb('I'), '붙어 있을 때 누르면 상대가 휘청해요. 리바운드 자리싸움에 좋아요'],
+    ['옷 잡기' + kb('L'), '붙어 있을 때 누르면 상대가 잠깐 느려지고 못 뛰어요'],
+    ['파울', '밀치기와 잡기는 자주 쓸수록 잘 걸려요. 걸리면 상대 공격, 슛하는 상대였다면 상대가 1점'],
     ['페이드어웨이', '스틱을 골대 반대로 하고 슛. 뒤로 물러나며 던져 블락이 어려워요'],
     ['스텝백', '스틱을 골대 반대로 하고 크로스. 순간 거리를 벌려요'],
     ['유로스텝', '스틱을 옆으로 하고 레이업. 반대로 한 발, 그쪽으로 한 발'],
@@ -167,7 +178,7 @@
     again = false; $('again').textContent = '다시 하기'; $('opTh').textContent = opp; inGame(false); $('note').classList.remove('on');
     $('res').textContent = win ? '이겼어요' : '졌어요'; $('final').textContent = G.score.join(' : ');
     const S = G.P.map(p => p.stats), row = (n, f) => `<tr><td>${n}</td><td>${f(S[0])}</td><td>${f(S[1])}</td></tr>`;
-    $('stats').innerHTML = row('야투', s => `${s.fgm}/${s.fga}`) + row('2점슛', s => s.two) + row('덩크', s => s.dunk) + row('리바운드', s => s.reb) + row('스틸', s => s.stl) + row('블락', s => s.blk) + row('앵클 브레이크', s => s.ankle) + (Net.role ? '' : `<tr><td>통산 승리</td><td>${save.win}</td><td>${save.loss}</td></tr>`);
+    $('stats').innerHTML = row('야투', s => `${s.fgm}/${s.fga}`) + row('2점슛', s => s.two) + row('덩크', s => s.dunk) + row('리바운드', s => s.reb) + row('스틸', s => s.stl) + row('블락', s => s.blk) + row('앵클 브레이크', s => s.ankle) + row('파울', s => s.foul) + (Net.role ? '' : `<tr><td>통산 승리</td><td>${save.win}</td><td>${save.loss}</td></tr>`);
     show('over');
   }
   const icon = () => { $('snd').innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l6 5V4L7 9z"/>${save.mute ? '<path d="M15.5 9l5 6m0-6l-5 6" stroke="currentColor" stroke-width="2"/>' : '<path d="M16 8.5a5 5 0 010 7M18.5 6a9 9 0 010 12" fill="none" stroke="currentColor" stroke-width="2"/>'}</svg>`; $('snd').setAttribute('aria-label', save.mute ? '소리 켜기' : '소리 끄기'); };
@@ -186,13 +197,15 @@
   }
   const btn = Object.fromEntries([...document.querySelectorAll('#act button')].map(b => [b.dataset.k, b]));
   const set = (el, s) => { if (el.textContent !== s) el.textContent = s; };
+  const LABEL = { floater: ['플로터', '밀치기'], layup: ['레이업', '박스\n아웃'], dunk: ['덩크', '잡기'] };
   function hud() {
     set($('s0'), String(G.score[0])); set($('s1'), String(G.score[1]));
     set($('clock'), String(Math.ceil(G.clock))); $('clock').classList.toggle('low', G.clock < 4);
-    const off = Sim.has(me) || (B.state === 'shot' && B.shooter === 0) || (G.phase !== 'live' && G.next === 0);
-    set(btn.shoot.firstElementChild, off ? '슛' : Sim.canBlock(me) === 'chase' ? '추격' : '블락'); set(btn.cross.firstElementChild, off ? '크로스' : '스틸');
+    const off = Sim.has(me) || (B.state === 'shot' && B.shooter === 0 && B.age < 0.3) || (G.phase !== 'live' && G.next === 0);
+    set(btn.shoot.firstElementChild, off ? '슛' : Sim.canBlock(me) === 'chase' ? '추격' : B.state !== 'held' && !Sim.threat(me, G.P[1]) ? '점프' : '블락'); set(btn.cross.firstElementChild, off ? '크로스' : '스틸');
     const bk = Sim.canBlock(me); btn.shoot.classList.toggle('now', !!bk);
-    for (const k of ['floater', 'layup', 'dunk']) { btn[k].hidden = !off; btn[k].classList.toggle('off', !Sim.canFinish(me, k)); }
+    for (const k of ['floater', 'layup', 'dunk']) { set(btn[k].firstElementChild, LABEL[k][off ? 0 : 1]); btn[k].classList.toggle('off', off ? !Sim.canFinish(me, k) : k !== 'layup' && Sim.dist(me, G.P[1]) > 1.35); }
+    btn.layup.classList.toggle('now', !off && !!me.box);
     const mtT = Net.role === 'guest' ? Net.meter() : (me.act === 'shot' || me.act === 'floater') && !me.d.done ? me.t : -1, m = mtT >= 0 && !$('hud').hidden;
     const lost = B.state === 'loose' || B.state === 'shot'; $('mark').hidden = !lost;
     if (lost) { const [bx, by] = View.project(B.x, B.y, B.z); $('mark').style.transform = `translate(${Sim.clamp(bx, 24, innerWidth - 24)}px,${Sim.clamp(by, 24, innerHeight - 24)}px)`; $('mark').classList.toggle('free', B.state === 'loose'); }
