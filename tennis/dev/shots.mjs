@@ -1,0 +1,13 @@
+import { createRequire } from 'module'; import http from 'http'; import fs from 'fs';
+const { chromium } = createRequire('/opt/node-tools/node_modules/')('playwright'), root = new URL('..', import.meta.url).pathname, T = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
+const srv = http.createServer((q, r) => { const p = root + (q.url.split('?')[0].slice(1) || 'index.html'); fs.readFile(p, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': (T[p.split('.').pop()] || 'text/plain') + ';charset=utf-8' }); r.end(d); }); }).listen(0);
+const U = `http://localhost:${srv.address().port}/?dev`, out = process.argv[2] || '/tmp/shots'; fs.mkdirSync(out, { recursive: true });
+const b = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }), errs = [];
+const ctx = await b.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, ignoreHTTPSErrors: true }); const mk = async (w, h) => { const p = await ctx.newPage(); if (w) await p.setViewportSize({ width: w, height: h }); p.on('pageerror', e => errs.push(e.message)); p.on('console', c => c.type() === 'error' && errs.push(c.text())); return p; };
+const p = await mk(); await p.goto(U); await p.waitForTimeout(2500); await p.screenshot({ path: out + '/1menu.png' });
+await p.click('#how'); await p.waitForTimeout(300); await p.screenshot({ path: out + '/2help.png' }); await p.click('#helpOk');
+await p.click('[data-level=normal]'); await p.waitForTimeout(400); await p.screenshot({ path: out + '/3call.png' });
+await p.waitForFunction(() => dev.m.incoming && dev.m.ball.t > 0.7 || dev.m.ready && dev.m.serving, null, { timeout: 30000 }); await p.screenshot({ path: out + '/4play.png' });
+await p.setViewportSize({ width: 844, height: 390 }); await p.waitForTimeout(500); await p.screenshot({ path: out + '/5land.png' });
+await p.reload(); await p.waitForTimeout(1200); await p.screenshot({ path: out + '/6landmenu.png' });
+console.log('errors', errs); await b.close(); srv.close();

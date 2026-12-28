@@ -1,0 +1,35 @@
+// 폰 두 대 시험: node dev/two.mjs [그림 폴더]
+import { createRequire } from 'module'; import http from 'http'; import fs from 'fs';
+// 중계 서버 흉내: npm i aedes ws 를 한 폴더에서 실행하고 DEPS 로 알려 주세요. LIVE=주소 를 주면 올린 페이지와 진짜 중계로 시험해요.
+const need = createRequire((process.env.DEPS || process.cwd()) + '/node_modules/'), LIVE = process.env.LIVE;
+const { chromium } = createRequire('/opt/node-tools/node_modules/')('playwright'), root = new URL('..', import.meta.url).pathname, T = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
+const srv = http.createServer((q, r) => { const p = root + (q.url.split('?')[0].slice(1) || 'index.html'); fs.readFile(p, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': (T[p.split('.').pop()] || 'text/plain') + ';charset=utf-8' }); r.end(d); }); }).listen(0);
+if (!LIVE) { const { Aedes } = await import(need.resolve('aedes')), { WebSocketServer, createWebSocketStream } = need('ws'), a = await Aedes.createBroker(); new WebSocketServer({ server: srv, handleProtocols: () => 'mqtt' }).on('connection', (w, q) => a.handle(createWebSocketStream(w), q)); }
+const port = srv.address().port, U = LIVE ? LIVE + '?dev' : `http://localhost:${port}/?dev&broker=ws://localhost:${port}`, out = process.argv[2] || '/tmp/shots'; fs.mkdirSync(out, { recursive: true });
+const b = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }), errs = [], ok = (c, m) => { console.log(c ? 'PASS' : 'FAIL', m); if (!c) process.exitCode = 1; };
+const ctx = await b.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, ignoreHTTPSErrors: true, permissions: ['clipboard-write'] });
+const mk = async () => { const p = await ctx.newPage(); p.on('pageerror', e => errs.push(e.message)); p.on('console', c => c.type() === 'error' && errs.push(c.text())); await p.goto(U); return p; };
+const A = await mk(), B = await mk(), S = p => p.evaluate(() => JSON.stringify(dev.m?.S)), blind = v => Promise.all([A, B].map(p => p.evaluate(v => { dev.blind = v; }, v)));
+await A.click('[name=to][value="1"]', { force: true }); await A.click('#online'); await A.waitForTimeout(700); await A.screenshot({ path: out + '/lobby.png' });
+const link = await A.textContent('#link'), hash = link.slice(link.indexOf('#')); ok(/#room-[a-z0-9]{6}$/.test(link), 'link ' + link); await A.click('#copy'); await A.waitForTimeout(200); ok((await A.textContent('#copy')) === '복사했어요', 'copy');
+const C = await mk(); await C.waitForTimeout(400); await C.click('#online'); await C.waitForTimeout(900); ok(!(await C.evaluate(() => !!dev.m)) && !(await A.evaluate(() => !!dev.m)), 'different rooms do not pair'); await C.close();
+await B.goto('about:blank'); await B.goto(U + hash); await B.waitForFunction(() => document.getElementById('netmsg').textContent.includes('기다리고')); ok((await B.textContent('#online')) === '친구 방에 들어가기', 'link opens the room'); await B.screenshot({ path: out + '/invited.png' });
+await B.click('#online'); await Promise.all([A, B].map(p => p.waitForFunction(() => dev.m?.S, null, { timeout: 8000 })));
+const r = await Promise.all([A, B].map(p => p.evaluate(() => dev.m.role))); ok(r[0] !== r[1], 'roles ' + r); await A.waitForTimeout(2500); console.log('direct', await Promise.all([A, B].map(p => p.evaluate(() => dev.net.room.live + ' rtt ' + dev.net.rtt.toFixed(3))))); ok(await S(A) === await S(B) && JSON.parse(await S(A)).to === 1, 'same match, first waiter picks length');
+// 진짜 손가락으로 서브: 누르고, 공이 뜨면, 위로 민다
+const sv = await A.evaluate(() => dev.m.serving) ? A : B, rc = sv === A ? B : A; await blind(true); await sv.waitForFunction(() => dev.m.ready);
+const swipe = (p, dx, dy, cond) => p.evaluate(async ([dx, dy, cond]) => { const t = document.getElementById('touch'), ev = (n, x, y) => t.dispatchEvent(new PointerEvent(n, { pointerId: 5, pointerType: 'touch', clientX: x, clientY: y, bubbles: true })), nap = f => new Promise(k => { const g = () => (f() ? k() : requestAnimationFrame(g)); g(); }); if (cond === 'toss') { ev('pointerdown', 300, 600); await nap(() => dev.m.toss > 0.52); } else { await nap(() => dev.m.incoming && dev.m.untilContact() < 0.1); ev('pointerdown', 300, 600); } for (let i = 1; i <= 4; i++) ev('pointermove', 300 + dx * i / 4, 600 + dy * i / 4); ev('pointerup', 300 + dx, 600 + dy); return dev.m.lastHit; }, [dx, dy, cond]);
+const h = await swipe(sv, 0, -90, 'toss'); ok(h?.k === 'serve', 'touch serve quality ' + h?.q); await rc.waitForFunction(() => dev.m.n === 1, null, { timeout: 3000 }); ok(true, 'serve arrived');
+await swipe(rc, 12, -90, 'hit'); const n2 = await sv.waitForFunction(() => dev.m.n >= 2, null, { timeout: 4000 }).then(() => true, () => false); ok(n2, 'touch return arrived');
+await blind(false); await Promise.all([A, B].map(p => p.evaluate(() => dev.auto(dev.m.role ? 'hard' : 'easy'))));
+await A.waitForFunction(() => dev.m.incoming && dev.m.ball.path.b1 && dev.m.ball.t > dev.m.ball.path.b1.t * 0.8 && dev.m.n > 1, null, { timeout: 40000 }); await Promise.all([A.screenshot({ path: out + '/ra.png' }), B.screenshot({ path: out + '/rb.png' })]); await blind(true);
+// 새로고침해도 점수가 이어지는지
+const pt = async p => { const s = JSON.parse(await S(p)); return s.pt.join() + '/' + s.gm.join(); }; 
+const dump = async () => console.log(...await Promise.all([A, B].map(p => p.evaluate(() => JSON.stringify({ S: dev.m?.S, n: dev.m?.n, toss: dev.m?.toss, pause: dev.m?.pause, me: dev.m?.me, ball: dev.m?.ball && { mine: dev.m.ball.mine, t: dev.m.ball.t, dead: dev.m.ball.dead }, linked: dev.net.linked })))));
+await Promise.all([A, B].map(p => p.evaluate(() => { dev.speed = 3; }))); await A.waitForFunction(() => dev.m.S.pt[0] + dev.m.S.pt[1] > 1, null, { timeout: 60000 }).catch(async e => { await dump(); throw e; });
+await B.reload(); await A.waitForTimeout(500); ok(await A.evaluate(() => !document.getElementById('tip').hidden), 'A told to wait'); await B.waitForFunction(() => !document.getElementById('online').disabled); await B.click('#online'); await B.waitForFunction(() => dev.m?.S, null, { timeout: 8000 }); await A.waitForTimeout(600);
+ok(await pt(A) === await pt(B) && await B.evaluate(() => dev.m.role) === r[1], 'reload resumes at ' + await pt(B)); await B.evaluate(() => { dev.blind = true; dev.auto(dev.m.role ? 'hard' : 'easy'); dev.speed = 3; });
+await Promise.all([A, B].map(p => p.waitForSelector('#over:not([hidden])', { timeout: 40000 }))).catch(async e => { await dump(); throw e; }); ok(await S(A) === await S(B), 'finished equal ' + await pt(A)); await blind(false); await A.waitForTimeout(500); await A.screenshot({ path: out + '/over.png' });
+await A.click('#again'); await A.waitForTimeout(500); ok(await A.isVisible('#over'), 'rematch waits for both'); await B.click('#again'); await Promise.all([A, B].map(p => p.waitForFunction(() => dev.m.S.over < 0, null, { timeout: 5000 }))); await A.waitForTimeout(500); ok(await S(A) === await S(B) && await pt(A) === '0,0/0,0', 'rematch');
+await B.click('#quit'); await B.click('#leave'); await A.waitForSelector('#lost:not([hidden])', { timeout: 5000 }); ok(true, 'leave notice');
+console.log('errors', errs); await b.close(); process.exit();
