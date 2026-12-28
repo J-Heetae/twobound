@@ -1,7 +1,7 @@
 // 로그인 없이 두 폰을 잇는 방. 공개 MQTT 중계로 같은 방 코드를 든 사람을 찾고, 되면 WebRTC 로 두 폰을 직접 이어요.
 // 각자 자기 상태(presence) 전체를 계속 덮어쓰므로, 몇 개를 잃어버리거나 순서가 바뀌어도 괜찮아요.
 const now = () => performance.now(), local = ['localhost', '127.0.0.1'].includes(location.hostname), q = new URLSearchParams(location.search);
-const BROKERS = local && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const BROKERS = local && q.get('broker') ? [q.get('broker')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
 const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), v => 'abcdefghijkmnpqrstuvwxyz23456789'[v % 32]).join('');
 
